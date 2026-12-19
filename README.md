@@ -22,12 +22,12 @@ bash install.sh
 
 The installer installs operating-system packages, starts PostgreSQL, installs mkcert and nvm, clones both application repositories, provisions the database, applies the initial migration, and writes application environment files. It deliberately stops before running `npm install`, building either app, creating HTTPS certificates, or launching services.
 
-The default application repositories are:
+The installer uses these hardcoded SSH repository defaults:
 
-- `https://github.com/CarnageX19/password-manager-backend.git`
-- `https://github.com/CarnageX19/password-manager-plus.git`
+- Backend: `git@github.com:CarnageX19/password-manager-backend.git`
+- Frontend: `git@github.com:CarnageX19/password-manager-plus.git`
 
-For a self-service installer, the repositories must be public or otherwise accessible to the installing user.
+Git SSH authentication must already be configured for the installing user. When the repositories become public and the installer is intended for users without GitHub SSH keys, switch these defaults to their HTTPS clone URLs.
 
 Override them for a fork or another source:
 

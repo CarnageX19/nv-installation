@@ -51,8 +51,8 @@ DB_NAME="${DB_NAME:-nodevault}"
 DB_USER="${DB_USER:-nodevault_user}"
 DB_PORT="5432"
 
-BACKEND_REPO="${BACKEND_REPO:-https://github.com/CarnageX19/password-manager-backend.git}"
-FRONTEND_REPO="${FRONTEND_REPO:-https://github.com/CarnageX19/password-manager-plus.git}"
+BACKEND_REPO="${BACKEND_REPO:-git@github.com:CarnageX19/password-manager-backend.git}"
+FRONTEND_REPO="${FRONTEND_REPO:-git@github.com:CarnageX19/password-manager-plus.git}"
 NVM_VERSION="${NVM_VERSION:-0.42.0}"
 NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 export NVM_DIR
