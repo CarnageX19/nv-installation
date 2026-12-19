@@ -1,53 +1,36 @@
-
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
 
-# --------------------------------------------------
-# Node Vault - Linux Bootstrap Installer
-# Supported: Ubuntu, Debian based Distro
-# --------------------------------------------------
+# Node Vault Linux bootstrap installer.
+# Supported package-manager families: APT, DNF and pacman.
 
-trap 'status=$?; echo "[ERROR] Failed at line $LINENO (exit $status)." >&2; exit "$status"' ERR
+trap 'status=$?; printf "[ERROR] Failed at line %s (exit %s).\n" "$LINENO" "$status" >&2; exit "$status"' ERR
 
 log() {
-    echo -e "\n\033[1;34m[INFO]\033[0m $1"
+    printf '\n\033[1;34m[INFO]\033[0m %s\n' "$1"
 }
 
 fail() {
-    echo -e "\n\033[1;31m[ERROR]\033[0m $1" >&2
+    printf '\n\033[1;31m[ERROR]\033[0m %s\n' "$1" >&2
     exit 1
 }
 
-# 1. Check execution permissions
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="$SCRIPT_DIR/lib"
+
+source "$LIB_DIR/detection.sh"
+
 if [[ "$EUID" -eq 0 ]]; then
     fail "Do not run this script as root. Run it as a normal user."
 fi
 
-command -v sudo >/dev/null 2>&1 ||
-    fail "sudo is required."
+command -v sudo >/dev/null 2>&1 || fail "sudo is required."
+[[ -r /etc/os-release ]] || fail "Cannot identify Linux distribution."
 
-command -v apt-get >/dev/null 2>&1 ||
-    fail "This installer currently supports APT-based distributions."
+detect_package_manager
+source "$LIB_DIR/package-managers/${PACKAGE_MANAGER}.sh"
 
-# 2. Identify Linux distribution
-if [[ ! -r /etc/os-release ]]; then
-    fail "Cannot identify Linux distribution."
-fi
-
-source /etc/os-release
-
-DISTRO_FAMILY="${ID:-} ${ID_LIKE:-}"
-
-case "$DISTRO_FAMILY" in
-    *debian*|*ubuntu*)
-        ;;
-    *)
-        fail "Unsupported distribution: ${PRETTY_NAME:-unknown}"
-        ;;
-esac
-
-# 3. Identify CPU architecture
 case "$(uname -m)" in
     x86_64|amd64)
         MKCERT_ARCH="amd64"
@@ -56,152 +39,72 @@ case "$(uname -m)" in
         MKCERT_ARCH="arm64"
         ;;
     *)
-        fail "Unsupported CPU architecture: $(uname -m)"
+        fail "Unsupported CPU architecture for mkcert: $(uname -m)"
         ;;
 esac
 
-log "Detected: ${PRETTY_NAME:-Linux}"
-
-# 4. Request sudo authentication
-log "Requesting administrator permission..."
-sudo -v
-
-# 5. Install system dependencies
-log "Updating APT package lists..."
-
-sudo apt-get update
-
-log "Installing system dependencies..."
-
-sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    ca-certificates \
-    curl \
-    git \
-    build-essential \
-    postgresql \
-    postgresql-client \
-    libnss3-tools
-
-# 6. Start PostgreSQL
-log "Starting PostgreSQL..."
-
-if command -v systemctl >/dev/null 2>&1; then
-    sudo systemctl enable --now postgresql
-else
-    sudo service postgresql start
-fi
-
-# 7. Verify PostgreSQL
-log "Verifying PostgreSQL..."
-
-pg_isready
-
-sudo -u postgres psql -X -v ON_ERROR_STOP=1 \
-    -c 'SELECT version();' >/dev/null
-
-# 8. Install mkcert
-log "Installing mkcert..."
-
-TMP_DIR="$(mktemp -d)"
-
-cleanup() {
-    rm -rf "$TMP_DIR"
-}
-
-trap cleanup EXIT
-
-curl -fsSL --retry 3 \
-    "https://dl.filippo.io/mkcert/latest?for=linux/${MKCERT_ARCH}" \
-    -o "$TMP_DIR/mkcert"
-
-chmod 0755 "$TMP_DIR/mkcert"
-
-sudo install -m 0755 "$TMP_DIR/mkcert" /usr/local/bin/mkcert
-
-# 9. Install nvm
-log "Installing nvm..."
-
-export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-
-if [[ ! -s "$NVM_DIR/nvm.sh" ]]; then
-
-    curl -fsSL --retry 3 \
-        https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.7/install.sh \
-        -o "$TMP_DIR/nvm-install.sh"
-
-    PROFILE="$HOME/.bashrc" bash "$TMP_DIR/nvm-install.sh"
-
-fi
-
-[[ -s "$NVM_DIR/nvm.sh" ]] ||
-    fail "nvm installation failed."
-
-# Load nvm into the current script
-source "$NVM_DIR/nvm.sh"
-
-# 10. Install Node.js and npm
-log "Installing current Node.js LTS..."
-
-nvm install --lts
-
-nvm alias default "$(nvm current)"
-
-# 11. Verify installations
-log "Verifying installed tools..."
-
-echo ""
-echo "Node.js:  $(node --version)"
-echo "npm:      $(npm --version)"
-echo "Git:      $(git --version)"
-echo "mkcert:   $(mkcert --version)"
-echo "Postgres: $(psql --version)"
-
-pg_isready
-
-# 12. Installation summary
-echo ""
-echo "=========================================="
-echo "    NODE VAULT BOOTSTRAP COMPLETED"
-echo "=========================================="
-
-echo ""
-echo "Not configured yet:"
-echo "  - Git repositories"
-echo "  - Node Vault database/user"
-echo "  - SQL migrations"
-echo "  - Application environment variables"
-echo "  - HTTPS certificates"
-echo "  - Application launch"
-
-# --------------------------------------------------
-# MILESTONE 2 - NODE VAULT APPLICATION SETUP
-# --------------------------------------------------
-
-log "Preparing Node Vault installation..."
-
-INSTALL_DIR="$HOME/node-vault"
+INSTALL_DIR="${INSTALL_DIR:-$HOME/node-vault}"
 BACKEND_DIR="$INSTALL_DIR/backend"
 FRONTEND_DIR="$INSTALL_DIR/frontend"
 
-DB_NAME="nodevault"
-DB_USER="nodevault_user"
+DB_NAME="${DB_NAME:-nodevault}"
+DB_USER="${DB_USER:-nodevault_user}"
 DB_PORT="5432"
 
-# 1. Ask for repository URLs
-
-echo ""
-echo "Enter your Git repository URLs."
-echo "For private GitHub repositories, Git will prompt for your username and PAT."
-echo ""
-
-BACKEND_REPO="git@github.com:CarnageX19/password-manager-backend.git"
-FRONTEND_REPO="git@github.com:CarnageX19/password-manager-plus.git"
+BACKEND_REPO="${BACKEND_REPO:-https://github.com/CarnageX19/password-manager-backend.git}"
+FRONTEND_REPO="${FRONTEND_REPO:-https://github.com/CarnageX19/password-manager-plus.git}"
+NVM_VERSION="${NVM_VERSION:-0.42.0}"
+NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+export NVM_DIR
 
 [[ -n "$BACKEND_REPO" ]] || fail "Backend repository URL cannot be empty."
 [[ -n "$FRONTEND_REPO" ]] || fail "Frontend repository URL cannot be empty."
+[[ "$DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]] || fail "DB_NAME must be a PostgreSQL identifier of at most 63 ASCII letters, digits, or underscores, starting with a letter or underscore."
+[[ "$DB_USER" =~ ^[A-Za-z_][A-Za-z0-9_]{0,62}$ ]] || fail "DB_USER must be a PostgreSQL identifier of at most 63 ASCII letters, digits, or underscores, starting with a letter or underscore."
+[[ "$NVM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "NVM_VERSION must be a version such as 0.42.0."
 
-# 2. Create installation directory
+log "Detected: ${PRETTY_NAME:-Linux} ($PACKAGE_MANAGER)"
+log "Requesting administrator permission..."
+sudo -v
 
+log "Installing system dependencies..."
+install_system_dependencies
+
+log "Preparing PostgreSQL..."
+initialize_postgresql
+start_postgresql
+
+log "Verifying PostgreSQL..."
+pg_isready -h 127.0.0.1 -p "$DB_PORT"
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -c 'SELECT version();' >/dev/null
+
+TMP_DIR="$(mktemp -d)"
+cleanup() {
+    if [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]]; then
+        rm -rf -- "$TMP_DIR"
+    fi
+}
+trap cleanup EXIT
+
+log "Installing mkcert..."
+curl -fsSL --retry 3 \
+    "https://dl.filippo.io/mkcert/latest?for=linux/${MKCERT_ARCH}" \
+    -o "$TMP_DIR/mkcert"
+chmod 0755 "$TMP_DIR/mkcert"
+sudo install -m 0755 "$TMP_DIR/mkcert" /usr/local/bin/mkcert
+
+log "Preparing Node.js version manager..."
+if [[ ! -s "$NVM_DIR/nvm.sh" ]]; then
+    curl -fsSL --retry 3 \
+        "https://raw.githubusercontent.com/nvm-sh/nvm/v${NVM_VERSION}/install.sh" \
+        -o "$TMP_DIR/nvm-install.sh"
+    PROFILE="$HOME/.bashrc" bash "$TMP_DIR/nvm-install.sh"
+fi
+
+[[ -s "$NVM_DIR/nvm.sh" ]] || fail "nvm installation failed."
+source "$NVM_DIR/nvm.sh"
+
+log "Preparing Node Vault installation at $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR"
 
 clone_repository() {
@@ -210,59 +113,81 @@ clone_repository() {
     local repo_name="$3"
 
     if [[ -d "$destination/.git" ]]; then
-        log "$repo_name already cloned. Reusing existing repository."
+        log "$repo_name repository already exists; reusing it without updating."
         return
     fi
 
     if [[ -e "$destination" ]]; then
-        fail "$destination exists but is not a Git repository."
+        fail "$destination exists but is not a Git repository. Move it or choose another INSTALL_DIR."
     fi
 
     log "Cloning $repo_name..."
-
     git clone "$repo_url" "$destination"
 }
 
 clone_repository "$BACKEND_REPO" "$BACKEND_DIR" "Backend"
 clone_repository "$FRONTEND_REPO" "$FRONTEND_DIR" "Frontend"
 
-# 3. Validate required project files
-
-[[ -f "$BACKEND_DIR/package.json" ]] ||
-    fail "Backend package.json not found."
-
-[[ -f "$FRONTEND_DIR/package.json" ]] ||
-    fail "Frontend package.json not found."
+[[ -f "$BACKEND_DIR/package.json" ]] || fail "Backend package.json not found."
+[[ -f "$FRONTEND_DIR/package.json" ]] || fail "Frontend package.json not found."
 
 MIGRATION_FILE="$BACKEND_DIR/database/migrations/001_initial_schema.sql"
-
-[[ -f "$MIGRATION_FILE" ]] ||
-    fail "SQL migration not found: $MIGRATION_FILE"
-
-# 4. Protect existing configuration
+[[ -f "$MIGRATION_FILE" ]] || fail "SQL migration not found: $MIGRATION_FILE"
 
 if [[ -e "$BACKEND_DIR/.env" || -e "$FRONTEND_DIR/.env.production" ]]; then
-    fail "Existing environment files detected. Refusing to overwrite them."
+    fail "Existing environment files detected. Refusing to overwrite them. Back them up or choose another INSTALL_DIR."
 fi
 
-# 5. Generate database password
+read_nvmrc() {
+    local nvmrc_file="$1"
+    local version=""
+
+    IFS= read -r version < "$nvmrc_file" || :
+    version="${version//$'\r'/}"
+    version="${version#"${version%%[![:space:]]*}"}"
+    version="${version%"${version##*[![:space:]]}"}"
+
+    [[ -n "$version" ]] || fail "$nvmrc_file is empty."
+    [[ "$version" != *[[:space:]]* ]] || fail "$nvmrc_file must contain one Node.js version or nvm alias on its first line."
+    [[ "$version" =~ ^[[:alnum:]_.*/-]+$ ]] || fail "$nvmrc_file contains unsupported characters."
+
+    printf '%s' "$version"
+}
+
+BACKEND_NODE_VERSION=""
+FRONTEND_NODE_VERSION=""
+if [[ -f "$BACKEND_DIR/.nvmrc" ]]; then
+    BACKEND_NODE_VERSION="$(read_nvmrc "$BACKEND_DIR/.nvmrc")"
+fi
+if [[ -f "$FRONTEND_DIR/.nvmrc" ]]; then
+    FRONTEND_NODE_VERSION="$(read_nvmrc "$FRONTEND_DIR/.nvmrc")"
+fi
+
+if [[ -n "$BACKEND_NODE_VERSION" && -n "$FRONTEND_NODE_VERSION" && "$BACKEND_NODE_VERSION" != "$FRONTEND_NODE_VERSION" ]]; then
+    fail "Backend and frontend .nvmrc files differ. Set them to the same Node.js version before installing."
+fi
+
+NODE_VERSION="${BACKEND_NODE_VERSION:-$FRONTEND_NODE_VERSION}"
+if [[ -n "$NODE_VERSION" ]]; then
+    log "Installing Node.js version declared in .nvmrc: $NODE_VERSION"
+    nvm install "$NODE_VERSION"
+else
+    log "Neither repository has a .nvmrc; installing the current Node.js LTS as a fallback."
+    nvm install --lts
+fi
+
+INSTALLED_NODE_VERSION="$(nvm current)"
+nvm alias default "$INSTALLED_NODE_VERSION"
 
 log "Generating PostgreSQL credentials..."
-
 DB_PASSWORD="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+[[ ${#DB_PASSWORD} -eq 64 ]] || fail "Failed to generate database password."
 
-[[ ${#DB_PASSWORD} -eq 64 ]] ||
-    fail "Failed to generate database password."
-
-# 6. Create PostgreSQL role
-
-log "Configuring PostgreSQL user..."
-
+log "Configuring PostgreSQL role and database..."
 sudo -u postgres psql -X -v ON_ERROR_STOP=1 \
     -v db_user="$DB_USER" \
     -v db_password="$DB_PASSWORD" \
     -v db_name="$DB_NAME" <<'SQL'
-
 SELECT format(
     'CREATE ROLE %I WITH LOGIN PASSWORD %L',
     :'db_user',
@@ -296,13 +221,9 @@ SELECT format(
     :'db_user'
 )
 \gexec
-
 SQL
 
-# 7. Apply SQL migration
-
-log "Initializing Node Vault database..."
-
+log "Applying the initial database migration..."
 PGPASSWORD="$DB_PASSWORD" psql \
     -X \
     -h 127.0.0.1 \
@@ -313,35 +234,19 @@ PGPASSWORD="$DB_PASSWORD" psql \
     --single-transaction \
     -f "$MIGRATION_FILE"
 
-# 8. Discover LAN IP
-
-log "Detecting LAN IPv4 address..."
-
-LAN_IP="$(
-    ip -4 route get 1.1.1.1 2>/dev/null |
-    awk '{for (i=1; i<=NF; i++) if ($i=="src") {print $(i+1); exit}}'
-)"
-
+log "Detecting a LAN IPv4 address..."
+LAN_IP="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") {print $(i + 1); exit}}')"
 if [[ -z "$LAN_IP" ]]; then
-    LAN_IP="$(hostname -I | awk '{print $1}')"
+    LAN_IP="$(ip -4 -o address show scope global | awk 'NR == 1 {split($4, address, "/"); print address[1]; exit}')"
 fi
-
-[[ -n "$LAN_IP" ]] ||
-    fail "Could not determine LAN IPv4 address."
-
-echo "Detected LAN IP: $LAN_IP"
-
-# 9. Generate application secrets
+[[ -n "$LAN_IP" ]] || fail "Could not determine a LAN IPv4 address."
 
 JWT_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 JWT_REFRESH_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-
-# 10. Generate backend environment file
+[[ ${#JWT_KEY} -eq 64 && ${#JWT_REFRESH_KEY} -eq 64 ]] || fail "Failed to generate application secrets."
 
 log "Generating backend environment configuration..."
-
 umask 077
-
 cat > "$BACKEND_DIR/.env" <<EOF
 POSTGRES_HOSTNAME='127.0.0.1'
 POSTGRES_DB_NAME='$DB_NAME'
@@ -358,41 +263,33 @@ JWT_REFRESH_EXPIRES_IN='7d'
 FRONTEND_URL='https://$LAN_IP:8000'
 EOF
 
-# 11. Generate frontend production environment
-
 log "Generating frontend environment configuration..."
-
 cat > "$FRONTEND_DIR/.env.production" <<'EOF'
 VITE_BACKEND_URL=
 VITE_VAULT_UNLOCK_TIMEOUT_MS=900000
 EOF
+chmod 600 "$BACKEND_DIR/.env" "$FRONTEND_DIR/.env.production"
 
-chmod 600 "$BACKEND_DIR/.env"
-chmod 600 "$FRONTEND_DIR/.env.production"
+log "Verifying installed tools..."
+printf '\nNode.js:  %s\n' "$(node --version)"
+printf 'npm:      %s\n' "$(npm --version)"
+printf 'Git:      %s\n' "$(git --version)"
+printf 'mkcert:   %s\n' "$(mkcert --version)"
+printf 'Postgres: %s\n' "$(psql --version)"
+pg_isready -h 127.0.0.1 -p "$DB_PORT"
 
-# 12. Summary
-
-echo ""
-echo "=========================================="
-echo "       NODE VAULT DATABASE READY"
-echo "=========================================="
-
-echo ""
-echo "Installation directory: $INSTALL_DIR"
-echo "Backend:                $BACKEND_DIR"
-echo "Frontend:               $FRONTEND_DIR"
-echo "Database:               $DB_NAME"
-echo "Database user:          $DB_USER"
-echo "Database host:          127.0.0.1"
-echo "Database port:          $DB_PORT"
-echo ""
-echo "Application URL:"
-echo "https://$LAN_IP:8000"
-
-echo ""
-echo "Generated configuration:"
-echo "  - backend/.env"
-echo "  - frontend/.env.production"
-
-echo ""
-echo "=========================================="
+printf '\n==========================================\n'
+printf '       NODE VAULT DATABASE READY\n'
+printf '==========================================\n'
+printf '\nInstallation directory: %s\n' "$INSTALL_DIR"
+printf 'Backend:                %s\n' "$BACKEND_DIR"
+printf 'Frontend:               %s\n' "$FRONTEND_DIR"
+printf 'Database:               %s\n' "$DB_NAME"
+printf 'Database user:          %s\n' "$DB_USER"
+printf 'Database host:          127.0.0.1\n'
+printf 'Database port:          %s\n' "$DB_PORT"
+printf 'Detected LAN IPv4:      %s\n' "$LAN_IP"
+printf '\nGenerated configuration:\n'
+printf '  - backend/.env\n'
+printf '  - frontend/.env.production\n'
+printf '\nThe database and environment files are ready. The applications are not built or launched, and HTTPS certificates are not generated by this installer.\n'
