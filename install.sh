@@ -93,6 +93,15 @@ curl -fsSL --retry 3 \
 chmod 0755 "$TMP_DIR/mkcert"
 sudo install -m 0755 "$TMP_DIR/mkcert" /usr/local/bin/mkcert
 
+log "Installing local Certificate Authority..."
+mkcert -install
+
+CAROOT="$(mkcert -CAROOT)"
+ROOT_CA_CERT="$CAROOT/rootCA.pem"
+
+[[ -f "$ROOT_CA_CERT" ]] ||
+    fail "mkcert root CA certificate was not found."
+
 log "Preparing Node.js version manager..."
 if [[ ! -s "$NVM_DIR/nvm.sh" ]]; then
     curl -fsSL --retry 3 \
@@ -241,9 +250,53 @@ if [[ -z "$LAN_IP" ]]; then
 fi
 [[ -n "$LAN_IP" ]] || fail "Could not determine a LAN IPv4 address."
 
+log "Generating HTTPS certificates..."
+
+CERT_DIR="$TMP_DIR/certificates"
+mkdir -p "$CERT_DIR"
+
+(
+    cd "$CERT_DIR"
+    mkcert localhost 127.0.0.1 "$LAN_IP"
+)
+
+CERT_FILE="$CERT_DIR/localhost+2.pem"
+KEY_FILE="$CERT_DIR/localhost+2-key.pem"
+
+[[ -f "$CERT_FILE" && -f "$KEY_FILE" ]] ||
+    fail "HTTPS certificate generation failed."
+
 JWT_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 JWT_REFRESH_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 [[ ${#JWT_KEY} -eq 64 && ${#JWT_REFRESH_KEY} -eq 64 ]] || fail "Failed to generate application secrets."
+
+log "Installing HTTPS certificates..."
+
+mkdir -p "$BACKEND_DIR/keys" "$FRONTEND_DIR/keys"
+
+install -m 0644 \
+    "$CERT_FILE" \
+    "$BACKEND_DIR/keys/localhost+2.pem"
+
+install -m 0600 \
+    "$KEY_FILE" \
+    "$BACKEND_DIR/keys/localhost+2-key.pem"
+
+install -m 0644 \
+    "$CERT_FILE" \
+    "$FRONTEND_DIR/keys/localhost+2.pem"
+
+install -m 0600 \
+    "$KEY_FILE" \
+    "$FRONTEND_DIR/keys/localhost+2-key.pem"
+
+log "Preparing root CA certificate for other devices..."
+
+mkdir -p "$INSTALL_DIR/certificates"
+
+ROOT_CA_COPY="$INSTALL_DIR/certificates/rootCA.pem"
+
+install -m 0644 "$ROOT_CA_CERT" "$ROOT_CA_COPY"
 
 log "Generating backend environment configuration..."
 umask 077
@@ -295,22 +348,53 @@ printf '  - frontend/.env.production\n'
 printf '\nThe database and environment files are ready.\n'
 
 log "Installing backend dependencies..."
+
 (
     cd "$BACKEND_DIR"
     npm ci
 )
 
 log "Installing frontend dependencies..."
+
 (
     cd "$FRONTEND_DIR"
     npm ci
 )
 
 log "Building frontend for production..."
+
 (
     cd "$FRONTEND_DIR"
     npm run build
 )
 
 [[ -f "$FRONTEND_DIR/dist/index.html" ]] ||
-    fail "Frontend production build failed: dist/index.html not found."
+    fail "Frontend production build failed."
+    
+printf '\n'
+printf '============================================================\n'
+printf '                HTTPS TRUST CONFIGURATION\n'
+printf '============================================================\n'
+
+printf '\nNode Vault uses a locally generated Certificate Authority.\n'
+printf 'Other devices accessing Node Vault must trust this CA.\n'
+
+printf '\nROOT CA CERTIFICATE:\n'
+printf '  %s\n' "$ROOT_CA_COPY"
+
+printf '\nCopy rootCA.pem to every device that will access Node Vault.\n'
+printf 'Install it as a trusted CA certificate on those devices.\n'
+
+printf '\n'
+printf '!!!!!!!!!!!!!!!!!!!! SECURITY WARNING !!!!!!!!!!!!!!!!!!!!\n'
+printf '\n'
+printf 'NEVER COPY OR SHARE rootCA-key.pem.\n'
+printf 'NEVER COPY OR SHARE localhost+2-key.pem.\n'
+printf '\n'
+printf 'These are PRIVATE KEYS.\n'
+printf 'The CA private key can be used to issue trusted certificates.\n'
+printf 'The application private key can be used to impersonate Node Vault.\n'
+printf '\n'
+printf 'Keep these files secure and do not distribute them.\n'
+printf '\n'
+printf '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n'
