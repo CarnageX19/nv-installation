@@ -188,6 +188,13 @@ fi
 INSTALLED_NODE_VERSION="$(nvm current)"
 nvm alias default "$INSTALLED_NODE_VERSION"
 
+NODE_BIN="$(nvm which "$INSTALLED_NODE_VERSION")"
+
+[[ -x "$NODE_BIN" ]] ||
+    fail "Could not locate the installed Node.js executable."
+
+log "Node.js executable: $NODE_BIN"
+
 log "Generating PostgreSQL credentials..."
 DB_PASSWORD="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
 [[ ${#DB_PASSWORD} -eq 64 ]] || fail "Failed to generate database password."
@@ -370,7 +377,205 @@ log "Building frontend for production..."
 
 [[ -f "$FRONTEND_DIR/dist/index.html" ]] ||
     fail "Frontend production build failed."
-    
+
+log "Configuring Node Vault systemd service..."
+
+command -v systemctl >/dev/null 2>&1 ||
+    fail "systemctl is required for automatic application startup."
+
+[[ -d /run/systemd/system ]] ||
+    fail "systemd is not running on this machine."
+
+SERVICE_NAME="node-vault.service"
+SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
+
+SERVICE_USER="$(id -un)"
+SERVICE_GROUP="$(id -gn)"
+NODE_BIN_DIR="$(dirname "$NODE_BIN")"
+
+sudo tee "$SERVICE_FILE" >/dev/null <<EOF
+[Unit]
+Description=Node Vault Password Manager
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+
+User=$SERVICE_USER
+Group=$SERVICE_GROUP
+
+WorkingDirectory="$BACKEND_DIR"
+
+Environment="NODE_ENV=production"
+Environment="HOME=$HOME"
+Environment="PATH=$NODE_BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+EnvironmentFile="$BACKEND_DIR/.env"
+
+ExecStart="$NODE_BIN" server.js
+
+Restart=on-failure
+RestartSec=5
+
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo chmod 0644 "$SERVICE_FILE"
+
+log "Reloading systemd configuration..."
+sudo systemctl daemon-reload
+
+log "Enabling Node Vault at system startup..."
+
+if ! sudo systemctl enable --now "$SERVICE_NAME"; then
+    sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
+    sudo journalctl -u "$SERVICE_NAME" -n 40 --no-pager || true
+    fail "Could not start Node Vault systemd service."
+fi
+
+log "Verifying Node Vault service..."
+
+systemctl is-enabled "$SERVICE_NAME" ||
+    fail "Node Vault service is not enabled."
+
+log "Configuring Node Vault systemd service..."
+
+command -v systemctl >/dev/null 2>&1 ||
+    fail "systemctl is required for automatic application startup."
+
+[[ -d /run/systemd/system ]] ||
+    fail "systemd is not running on this machine."
+
+SERVICE_NAME="node-vault.service"
+SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
+
+SERVICE_USER="$(id -un)"
+SERVICE_GROUP="$(id -gn)"
+NODE_BIN_DIR="$(dirname "$NODE_BIN")"
+
+sudo tee "$SERVICE_FILE" >/dev/null <<EOF
+[Unit]
+Description=Node Vault Password Manager
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+
+User=$SERVICE_USER
+Group=$SERVICE_GROUP
+
+WorkingDirectory="$BACKEND_DIR"
+
+Environment="NODE_ENV=production"
+Environment="HOME=$HOME"
+Environment="PATH=$NODE_BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+EnvironmentFile="$BACKEND_DIR/.env"
+
+ExecStart="$NODE_BIN" server.js
+
+Restart=on-failure
+RestartSec=5
+
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo chmod 0644 "$SERVICE_FILE"
+
+log "Reloading systemd configuration..."
+sudo systemctl daemon-reload
+
+log "Enabling Node Vault at system startup..."
+
+if ! sudo systemctl enable --now "$SERVICE_NAME"; then
+    sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
+    sudo journalctl -u "$SERVICE_NAME" -n 40 --no-pager || true
+    fail "Could not start Node Vault systemd service."
+fi
+
+log "Verifying Node Vault service..."
+
+systemctl is-enabled "$SERVICE_NAME" ||
+    fail "Node Vault service is not enabled."
+
+systemctl is-active "$SERVICE_NAME" ||
+    fail "Node Vault service is not active."
+
+log "Checking Node Vault HTTPS endpoint..."
+
+HEALTH_URL="https://localhost:8000/test"
+HEALTH_OK=false
+
+for attempt in {1..20}; do
+    if curl \
+        --cacert "$ROOT_CA_COPY" \
+        --connect-timeout 2 \
+        --max-time 5 \
+        --fail \
+        --silent \
+        --output /dev/null \
+        "$HEALTH_URL" 2>/dev/null; then
+
+        HEALTH_OK=true
+        break
+    fi
+
+    sleep 1
+done
+
+if [[ "$HEALTH_OK" != true ]]; then
+    sudo journalctl -u "$SERVICE_NAME" -n 40 --no-pager || true
+    fail "Node Vault started but failed its HTTPS health check."
+fi
+
+log "Node Vault HTTPS endpoint is responding successfully."
+
+printf '\n==========================================\n'
+printf '       NODE VAULT INSTALLED & RUNNING\n'
+printf '==========================================\n'
+
+printf '\nInstallation directory: %s\n' "$INSTALL_DIR"
+printf 'Backend:                %s\n' "$BACKEND_DIR"
+printf 'Frontend:               %s\n' "$FRONTEND_DIR"
+printf 'Database:               %s\n' "$DB_NAME"
+printf 'Database user:          %s\n' "$DB_USER"
+printf 'Node.js:                %s\n' "$INSTALLED_NODE_VERSION"
+printf 'HTTPS endpoint:         https://localhost:8000\n'
+printf 'Service:                %s\n' "$SERVICE_NAME"
+printf 'Service status:         %s\n' "$(systemctl is-active "$SERVICE_NAME")"
+printf 'Startup enabled:        %s\n' "$(systemctl is-enabled "$SERVICE_NAME")"
+
+printf '\nUseful commands:\n'
+printf '  Check status:  sudo systemctl status node-vault\n'
+printf '  Stop:          sudo systemctl stop node-vault\n'
+printf '  Start:         sudo systemctl start node-vault\n'
+printf '  Restart:       sudo systemctl restart node-vault\n'
+printf '  View logs:     sudo journalctl -u node-vault -f\n'
+
+printf '\nNode Vault is configured to start automatically at boot.\n'
+
 printf '\n'
 printf '============================================================\n'
 printf '                HTTPS TRUST CONFIGURATION\n'
