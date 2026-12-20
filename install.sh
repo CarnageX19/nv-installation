@@ -465,6 +465,22 @@ SERVICE_GROUP="$(id -gn)"
 NODE_BIN_DIR="$(dirname "$NODE_BIN")"
 
 sudo tee "$SERVICE_FILE" >/dev/null <<EOF
+log "Configuring Node Vault systemd service..."
+
+command -v systemctl >/dev/null 2>&1 ||
+    fail "systemctl is required for automatic application startup."
+
+[[ -d /run/systemd/system ]] ||
+    fail "systemd is not running on this machine."
+
+SERVICE_NAME="node-vault.service"
+SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
+
+SERVICE_USER="$(id -un)"
+SERVICE_GROUP="$(id -gn)"
+NODE_BIN_DIR="$(dirname "$NODE_BIN")"
+
+sudo tee "$SERVICE_FILE" >/dev/null <<EOF
 [Unit]
 Description=Node Vault Password Manager
 After=network-online.target postgresql.service
@@ -477,15 +493,15 @@ Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_GROUP
 
-WorkingDirectory="$BACKEND_DIR"
+WorkingDirectory=$BACKEND_DIR
 
-Environment="NODE_ENV=production"
-Environment="HOME=$HOME"
-Environment="PATH=$NODE_BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment=NODE_ENV=production
+Environment=HOME=$HOME
+Environment=PATH=$NODE_BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-EnvironmentFile="$BACKEND_DIR/.env"
+EnvironmentFile=$BACKEND_DIR/.env
 
-ExecStart="$NODE_BIN" server.js
+ExecStart=$NODE_BIN server.js
 
 Restart=on-failure
 RestartSec=5
@@ -517,10 +533,10 @@ fi
 
 log "Verifying Node Vault service..."
 
-systemctl is-enabled "$SERVICE_NAME" ||
+sudo systemctl is-enabled "$SERVICE_NAME" ||
     fail "Node Vault service is not enabled."
 
-systemctl is-active "$SERVICE_NAME" ||
+sudo systemctl is-active "$SERVICE_NAME" ||
     fail "Node Vault service is not active."
 
 log "Checking Node Vault HTTPS endpoint..."
