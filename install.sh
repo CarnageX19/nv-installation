@@ -406,98 +406,11 @@ Type=simple
 User=$SERVICE_USER
 Group=$SERVICE_GROUP
 
-WorkingDirectory="$BACKEND_DIR"
+WorkingDirectory=$BACKEND_DIR
 
 Environment="NODE_ENV=production"
 Environment="HOME=$HOME"
 Environment="PATH=$NODE_BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-
-EnvironmentFile="$BACKEND_DIR/.env"
-
-ExecStart="$NODE_BIN" server.js
-
-Restart=on-failure
-RestartSec=5
-
-KillSignal=SIGTERM
-TimeoutStopSec=30
-
-UMask=0077
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo chmod 0644 "$SERVICE_FILE"
-
-log "Reloading systemd configuration..."
-sudo systemctl daemon-reload
-
-log "Enabling Node Vault at system startup..."
-
-if ! sudo systemctl enable --now "$SERVICE_NAME"; then
-    sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
-    sudo journalctl -u "$SERVICE_NAME" -n 40 --no-pager || true
-    fail "Could not start Node Vault systemd service."
-fi
-
-log "Verifying Node Vault service..."
-
-systemctl is-enabled "$SERVICE_NAME" ||
-    fail "Node Vault service is not enabled."
-
-log "Configuring Node Vault systemd service..."
-
-command -v systemctl >/dev/null 2>&1 ||
-    fail "systemctl is required for automatic application startup."
-
-[[ -d /run/systemd/system ]] ||
-    fail "systemd is not running on this machine."
-
-SERVICE_NAME="node-vault.service"
-SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
-
-SERVICE_USER="$(id -un)"
-SERVICE_GROUP="$(id -gn)"
-NODE_BIN_DIR="$(dirname "$NODE_BIN")"
-
-sudo tee "$SERVICE_FILE" >/dev/null <<EOF
-log "Configuring Node Vault systemd service..."
-
-command -v systemctl >/dev/null 2>&1 ||
-    fail "systemctl is required for automatic application startup."
-
-[[ -d /run/systemd/system ]] ||
-    fail "systemd is not running on this machine."
-
-SERVICE_NAME="node-vault.service"
-SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
-
-SERVICE_USER="$(id -un)"
-SERVICE_GROUP="$(id -gn)"
-NODE_BIN_DIR="$(dirname "$NODE_BIN")"
-
-sudo tee "$SERVICE_FILE" >/dev/null <<EOF
-[Unit]
-Description=Node Vault Password Manager
-After=network-online.target postgresql.service
-Wants=network-online.target
-Requires=postgresql.service
-
-[Service]
-Type=simple
-
-User=$SERVICE_USER
-Group=$SERVICE_GROUP
-
-WorkingDirectory=$BACKEND_DIR
-
-Environment=NODE_ENV=production
-Environment=HOME=$HOME
-Environment=PATH=$NODE_BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 EnvironmentFile=$BACKEND_DIR/.env
 
