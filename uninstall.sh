@@ -689,7 +689,9 @@ remove_service() {
     fi
 
     sudo systemctl daemon-reload || fail "systemd could not reload after removing the Node Vault unit."
-    sudo systemctl reset-failed "$SERVICE_NAME" || fail "systemd could not clear the removed Node Vault unit state."
+
+    # daemon-reload unloads the deleted unit. reset-failed can return an error
+    # for that now-unknown unit, so verify removal directly below instead.
 
     [[ ! -e "$SERVICE_FILE" && ! -L "$SERVICE_FILE" ]] || fail "The Node Vault service file still exists after removal."
     [[ ! -e "$WANTS_LINK" && ! -L "$WANTS_LINK" ]] || fail "The automatic startup link still exists after removal."
