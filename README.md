@@ -20,7 +20,7 @@ Run as a normal user with `sudo` access:
 bash install.sh
 ```
 
-The installer installs operating-system packages, starts PostgreSQL, installs mkcert and nvm, clones both application repositories, provisions the database, applies the initial migration, and writes application environment files. It deliberately stops before running `npm install`, building either app, creating HTTPS certificates, or launching services.
+The installer installs operating-system packages, starts PostgreSQL, installs mkcert and nvm, clones both application repositories, provisions the database, applies the initial migration, writes application environment files, installs npm dependencies, builds the frontend, creates local HTTPS certificates, and configures the backend as a systemd service.
 
 The installer uses these hardcoded SSH repository defaults:
 
@@ -64,10 +64,16 @@ Each package-manager adapter provides the same three functions: install system d
 - On Arch-based systems it runs a full `pacman -Syu` upgrade while installing dependencies, avoiding a partial package upgrade.
 - The PostgreSQL role password and JWT secrets are generated from 32 random bytes each and stored in the backend environment file. The generated environment files have mode `600`.
 - The backend `FRONTEND_URL` is set to the detected LAN IPv4 address on port 8000. The frontend `VITE_BACKEND_URL` remains blank for the later deployment step.
-- The script prints that the database is ready, not that the password manager is deployed. TLS certificates, app builds, service configuration, and launch are future work.
+- The installer builds the frontend, generates local TLS certificates, configures and starts the backend service, and checks its HTTPS endpoint. VM validation across the listed distro targets is still required.
 
 ## Before claiming distro support
 
 The adapters encode the package names and standard PostgreSQL setup paths for the listed targets, but this workspace has no Linux virtual machines. Test a clean install and a rerun on each distro/version in isolated VMs before describing them as verified. In particular, confirm package availability, PostgreSQL initialization/service behavior, Node.js install, migration success, and environment file permissions.
 
 For resume or portfolio descriptions, state that this is a modular multi-distro installer and list the distributions you have actually tested. Avoid saying "supports all Linux distributions"; distro support depends on package names, service managers, PostgreSQL packaging, and architecture.
+
+## Uninstall
+
+Run `bash uninstall.sh` for the normal uninstall. It backs up the database and installation-specific configuration, removes the Node Vault service and application directory, and preserves the PostgreSQL database and role. Keep the backup's `backend/.env`: it contains the preserved role password and JWT secrets needed to reconnect after reinstalling. To also remove the Node Vault database, run `bash uninstall.sh --purge-data`; the script backs up the database first and asks you to type its exact configured name. PostgreSQL roles with remaining dependencies are left intact.
+
+For non-interactive use, pass `--yes`. A non-interactive purge also requires `--confirm-database` with the exact database name. The uninstaller does not remove PostgreSQL, Node.js/nvm, mkcert, the mkcert CA, or shared system packages.
