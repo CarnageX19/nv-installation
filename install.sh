@@ -491,7 +491,8 @@ printf 'Frontend:               %s\n' "$FRONTEND_DIR"
 printf 'Database:               %s\n' "$DB_NAME"
 printf 'Database user:          %s\n' "$DB_USER"
 printf 'Node.js:                %s\n' "$INSTALLED_NODE_VERSION"
-printf 'HTTPS endpoint:         https://localhost:8000\n'
+printf 'Local URL:              https://localhost:8000\n'
+printf 'LAN URL:                https://%s:8000\n' "$LAN_IP"
 printf 'Service:                %s\n' "$SERVICE_NAME"
 printf 'Service status:         %s\n' "$(systemctl is-active "$SERVICE_NAME")"
 printf 'Startup enabled:        %s\n' "$(systemctl is-enabled "$SERVICE_NAME")"
@@ -532,3 +533,14 @@ printf '\n'
 printf 'Keep these files secure and do not distribute them.\n'
 printf '\n'
 printf '!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!\n'
+
+printf '\n'
+printf '============================================================\n'
+printf '                  HOW TO ACCESS NODE VAULT\n'
+printf '============================================================\n'
+printf '\nOn this computer, visit: https://localhost:8000\n'
+printf 'From another device on the same local network, visit: https://%s:8000\n' "$LAN_IP"
+printf '\nTo get trusted HTTPS on another device, copy this certificate to it:\n'
+printf '  %s\n' "$ROOT_CA_COPY"
+printf 'Import rootCA.pem into that device as a trusted root CA. This is optional for trying the URL, but recommended to avoid browser or app certificate warnings.\n'
+printf 'Access from another device also depends on your local network and firewall allowing connections to port 8000.\n'
