@@ -1008,7 +1008,17 @@ sudo -v || fail "Administrator authentication failed."
 UNIT_FRAGMENT="$(sudo systemctl show -p FragmentPath --value "$SERVICE_NAME")" || fail "Could not inspect the registered Node Vault service."
 [[ "$UNIT_FRAGMENT" == "$SERVICE_FILE" ]] || fail "systemd does not register Node Vault from the installer-managed service file."
 UNIT_DROP_INS="$(sudo systemctl show -p DropInPaths --value "$SERVICE_NAME")" || fail "Could not inspect Node Vault systemd drop-ins."
-[[ -z "$UNIT_DROP_INS" ]] || fail "Node Vault has systemd drop-in overrides. Review them before updating."
+IFS=' ' read -r -a UNIT_DROP_IN_PATHS <<< "$UNIT_DROP_INS"
+for drop_in_path in "${UNIT_DROP_IN_PATHS[@]}"; do
+    case "$drop_in_path" in
+        /usr/lib/systemd/system/service.d/10-timeout-abort.conf)
+            log "Allowing Fedora's packaged global service timeout drop-in: $drop_in_path"
+            ;;
+        *)
+            fail "Node Vault has a nonstandard systemd drop-in ($drop_in_path). Review it before updating."
+            ;;
+    esac
+done
 
 sudo systemctl is-active --quiet "$POSTGRES_SERVICE" || fail "PostgreSQL service $POSTGRES_SERVICE is not active."
 pg_isready -q -h "$DB_HOST" -p "$DB_PORT" -d "$DB_NAME" -U "$DB_USER" || fail "PostgreSQL is not accepting connections for the configured database."
