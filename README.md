@@ -91,3 +91,11 @@ If the new application fails its HTTPS health check, the updater attempts to res
 Run `bash uninstall.sh` for the normal uninstall. It backs up the database and installation-specific configuration, removes the Node Vault service and application directory, and preserves the PostgreSQL database and role. Keep the backup's `backend/.env`: it contains the preserved role password and JWT secrets needed to reconnect after reinstalling. To also remove the Node Vault database, run `bash uninstall.sh --purge-data`; the script backs up the database first and asks you to type its exact configured name. PostgreSQL roles with remaining dependencies are left intact.
 
 For non-interactive use, pass `--yes`. A non-interactive purge also requires `--confirm-database` with the exact database name. The uninstaller does not remove PostgreSQL, Node.js/nvm, mkcert, the mkcert CA, or shared system packages.
+
+## Recover from an incomplete installation
+
+Run `bash fix-broken-installation.sh` after an installer failure. It verifies the configured installation using both repository remotes, application configuration markers, or the matching systemd unit, then delegates backup and application/service removal to `uninstall.sh`. The default mode preserves the PostgreSQL database and role. If the failed run stopped before writing `backend/.env`, pass the exact database name with `--database`; for example, the installer defaults are `--database nodevault --role nodevault_user`.
+
+To remove the database as well, add `--purge-data`. The script requires exact database and role confirmation, lets the uninstaller create and verify its backup first, and only then drops the database. It tries to drop the role without `CASCADE`; roles with other dependencies remain. Never use purge when the target database or role may belong to another application.
+
+The recovery script preserves PostgreSQL itself and its cluster, package-manager dependencies, nvm, mkcert, the local CA, and PostgreSQL authentication configuration. The installer does not yet record a complete ownership journal, so a lone matching repository is reported and left untouched because it may have existed before the failed run. Earlier failures that left no verified Node Vault app or service are reported as having nothing identifiable to remove.
