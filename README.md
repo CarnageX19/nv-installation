@@ -22,6 +22,8 @@ bash install.sh
 
 The installer installs operating-system packages, starts PostgreSQL, installs mkcert and nvm, clones both application repositories, provisions the database, applies the initial migration, writes application environment files, installs npm dependencies, builds the frontend, creates local HTTPS certificates, and configures the backend as a systemd service.
 
+Each installer and updater run saves the complete terminal output in a private log under `~/node-vault-logs/`. Backend command output is also saved to `backend.log`; frontend dependency and build output is saved to `frontend.log` in the run's `.components` directory. The scripts print both log locations on success and failure. The updater appends Node Vault's systemd status and journal output when its HTTPS check fails. The log directory and component-log directory are mode `700`, and log files are mode `600` because service logs can contain user-specific information.
+
 The installer uses these hardcoded SSH repository defaults:
 
 - Backend: `git@github.com:CarnageX19/password-manager-backend.git`

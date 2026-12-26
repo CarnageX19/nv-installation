@@ -2,10 +2,14 @@
 
 set -Eeuo pipefail
 
+RUN_LOG_FILE=""
+RUN_LOG_COMPONENT_DIR=""
+RUN_STARTED_AT=""
+
 # Node Vault Linux bootstrap installer.
 # Supported package-manager families: APT, DNF and pacman.
 
-trap 'status=$?; printf "[ERROR] Failed at line %s (exit %s).\n" "$LINENO" "$status" >&2; exit "$status"' ERR
+trap 'status=$?; printf "[ERROR] Failed at line %s (exit %s).\n" "$LINENO" "$status" >&2; if [[ -n "${RUN_LOG_FILE:-}" ]]; then printf "Run log: %s\n" "$RUN_LOG_FILE" >&2; if [[ -n "${RUN_LOG_COMPONENT_DIR:-}" ]]; then printf "Backend/frontend logs: %s\n" "$RUN_LOG_COMPONENT_DIR" >&2; fi; else printf "Run log: not created (failure happened before log setup).\n" >&2; fi; exit "$status"' ERR
 
 log() {
     printf '\n\033[1;34m[INFO]\033[0m %s\n' "$1"
@@ -13,7 +17,46 @@ log() {
 
 fail() {
     printf '\n\033[1;31m[ERROR]\033[0m %s\n' "$1" >&2
+    if [[ -n "$RUN_LOG_FILE" ]]; then
+        printf 'Run log: %s\n' "$RUN_LOG_FILE" >&2
+        printf 'Backend/frontend logs: %s\n' "$RUN_LOG_COMPONENT_DIR" >&2
+    else
+        printf 'Run log: not created (failure happened before log setup).\n' >&2
+    fi
     exit 1
+}
+
+setup_run_logging() {
+    local stage="$1"
+    local log_dir="$HOME/node-vault-logs"
+    local timestamp="$(date +%Y%m%d-%H%M%S)"
+
+    [[ ! -L "$log_dir" ]] || fail "The run log directory is a symlink: $log_dir"
+    mkdir -p -- "$log_dir" || fail "Could not create the run log directory: $log_dir"
+    chmod 0700 -- "$log_dir" || fail "Could not restrict permissions on the run log directory."
+    umask 077
+    RUN_LOG_FILE="$(mktemp --tmpdir="$log_dir" --suffix=.log "$stage-$timestamp-XXXXXX")" ||
+        fail "Could not create a private run log in $log_dir."
+    chmod 0600 -- "$RUN_LOG_FILE" || fail "Could not restrict permissions on the run log file."
+    RUN_LOG_COMPONENT_DIR="${RUN_LOG_FILE%.log}.components"
+    mkdir -m 0700 -- "$RUN_LOG_COMPONENT_DIR" || fail "Could not create private backend/frontend log files."
+    RUN_STARTED_AT="$(date --iso-8601=seconds)"
+    exec > >(tee -a "$RUN_LOG_FILE") 2>&1
+    printf '[INFO] Full run output is being saved to: %s\n' "$RUN_LOG_FILE"
+    printf '[INFO] Backend/frontend command output is being saved under: %s\n' "$RUN_LOG_COMPONENT_DIR"
+}
+
+run_project_command() {
+    local component="$1"
+    local project_dir="$2"
+    local component_log="$RUN_LOG_COMPONENT_DIR/$component.log"
+    shift 2
+
+    log "Running $component command; output is also saved to $component_log"
+    (
+        cd -- "$project_dir"
+        "$@"
+    ) 2>&1 | tee -a "$component_log"
 }
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -27,6 +70,9 @@ fi
 
 command -v sudo >/dev/null 2>&1 || fail "sudo is required."
 [[ -r /etc/os-release ]] || fail "Cannot identify Linux distribution."
+command -v tee >/dev/null 2>&1 || fail "tee is required to save the installer log."
+
+setup_run_logging install
 
 detect_package_manager
 source "$LIB_DIR/package-managers/${PACKAGE_MANAGER}.sh"
@@ -355,25 +401,13 @@ printf '  - frontend/.env.production\n'
 printf '\nThe database and environment files are ready.\n'
 
 log "Installing backend dependencies..."
-
-(
-    cd "$BACKEND_DIR"
-    npm ci
-)
+run_project_command backend "$BACKEND_DIR" npm ci
 
 log "Installing frontend dependencies..."
-
-(
-    cd "$FRONTEND_DIR"
-    npm ci
-)
+run_project_command frontend "$FRONTEND_DIR" npm ci
 
 log "Building frontend for production..."
-
-(
-    cd "$FRONTEND_DIR"
-    npm run build
-)
+run_project_command frontend "$FRONTEND_DIR" npm run build
 
 [[ -f "$FRONTEND_DIR/dist/index.html" ]] ||
     fail "Frontend production build failed."
@@ -440,7 +474,7 @@ log "Enabling Node Vault at system startup..."
 
 if ! sudo systemctl enable --now "$SERVICE_NAME"; then
     sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
-    sudo journalctl -u "$SERVICE_NAME" -n 40 --no-pager || true
+    sudo journalctl -u "$SERVICE_NAME" --since "$RUN_STARTED_AT" -n 100 --no-pager || true
     fail "Could not start Node Vault systemd service."
 fi
 
@@ -475,7 +509,10 @@ for attempt in {1..20}; do
 done
 
 if [[ "$HEALTH_OK" != true ]]; then
-    sudo journalctl -u "$SERVICE_NAME" -n 40 --no-pager || true
+    log "Final HTTPS probe output:"
+    curl --cacert "$ROOT_CA_COPY" --connect-timeout 2 --max-time 5 --fail --silent --show-error --output /dev/null "$HEALTH_URL" || true
+    sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
+    sudo journalctl -u "$SERVICE_NAME" --since "$RUN_STARTED_AT" -n 100 --no-pager || true
     fail "Node Vault started but failed its HTTPS health check."
 fi
 
@@ -544,3 +581,5 @@ printf '\nTo get trusted HTTPS on another device, copy this certificate to it:\n
 printf '  %s\n' "$ROOT_CA_COPY"
 printf 'Import rootCA.pem into that device as a trusted root CA. This is optional for trying the URL, but recommended to avoid browser or app certificate warnings.\n'
 printf 'Access from another device also depends on your local network and firewall allowing connections to port 8000.\n'
+printf '\nComplete installer log: %s\n' "$RUN_LOG_FILE"
+printf 'Backend/frontend command logs: %s\n' "$RUN_LOG_COMPONENT_DIR"

@@ -2,6 +2,10 @@
 
 set -Eeuo pipefail
 
+RUN_LOG_FILE=""
+RUN_LOG_COMPONENT_DIR=""
+RUN_STARTED_AT=""
+
 SERVICE_NAME="node-vault.service"
 SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
 POSTGRES_SERVICE="postgresql.service"
@@ -63,6 +67,39 @@ warn() {
     printf '\n[WARN] %s\n' "$1" >&2
 }
 
+setup_run_logging() {
+    local stage="$1"
+    local log_dir="$HOME/node-vault-logs"
+    local timestamp="$(date +%Y%m%d-%H%M%S)"
+
+    [[ ! -L "$log_dir" ]] || fail "The run log directory is a symlink: $log_dir"
+    mkdir -p -- "$log_dir" || fail "Could not create the run log directory: $log_dir"
+    chmod 0700 -- "$log_dir" || fail "Could not restrict permissions on the run log directory."
+    umask 077
+    RUN_LOG_FILE="$(mktemp --tmpdir="$log_dir" --suffix=.log "$stage-$timestamp-XXXXXX")" ||
+        fail "Could not create a private run log in $log_dir."
+    chmod 0600 -- "$RUN_LOG_FILE" || fail "Could not restrict permissions on the run log file."
+    RUN_LOG_COMPONENT_DIR="${RUN_LOG_FILE%.log}.components"
+    mkdir -m 0700 -- "$RUN_LOG_COMPONENT_DIR" || fail "Could not create private backend/frontend log files."
+    RUN_STARTED_AT="$(date --iso-8601=seconds)"
+    exec > >(tee -a "$RUN_LOG_FILE") 2>&1
+    printf '[INFO] Full run output is being saved to: %s\n' "$RUN_LOG_FILE"
+    printf '[INFO] Backend/frontend command output is being saved under: %s\n' "$RUN_LOG_COMPONENT_DIR"
+}
+
+run_project_command() {
+    local component="$1"
+    local project_dir="$2"
+    local component_log="$RUN_LOG_COMPONENT_DIR/$component.log"
+    shift 2
+
+    log "Running $component command; output is also saved to $component_log"
+    (
+        cd -- "$project_dir"
+        "$@"
+    ) 2>&1 | tee -a "$component_log"
+}
+
 print_report() {
     printf '\n==========================================\n'
     printf '          NODE VAULT UPDATE REPORT\n'
@@ -86,6 +123,12 @@ print_report() {
     printf 'PostgreSQL connectivity:  %s\n' "$DATABASE_CONNECTIVITY_RESULT"
     printf 'HTTPS health check:       %s\n' "$HEALTH_RESULT"
     printf 'Rollback:                 %s\n' "$ROLLBACK_RESULT"
+    if [[ -n "$RUN_LOG_FILE" ]]; then
+        printf 'Run log:                  %s\n' "$RUN_LOG_FILE"
+        printf 'Backend/frontend logs:    %s\n' "$RUN_LOG_COMPONENT_DIR"
+    else
+        printf 'Run log:                  not created (failure happened before log setup)\n'
+    fi
     if [[ -n "$FAILURE_MESSAGE" ]]; then
         printf '\nFailed stage: %s\n' "$FAILURE_MESSAGE"
     fi
@@ -685,6 +728,14 @@ wait_for_health() {
     return 1
 }
 
+capture_service_diagnostics() {
+    log "Final HTTPS probe output:"
+    curl --resolve "localhost:$APP_PORT:127.0.0.1" --cacert "$ROOT_CA_COPY" --connect-timeout 2 --max-time 5 --fail --silent --show-error --output /dev/null "https://localhost:$APP_PORT/test" || true
+    log "Saving Node Vault systemd status and journal output to the run log..."
+    sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
+    sudo journalctl -u "$SERVICE_NAME" --since "$RUN_STARTED_AT" --no-pager -n 120 || true
+}
+
 restore_repository_commit() {
     local repository_dir="$1"
     local old_commit="$2"
@@ -735,17 +786,17 @@ attempt_recovery() {
         return 1
     fi
 
-    if ! (cd -- "$BACKEND_DIR" && run_npm ci); then
+    if ! run_project_command backend "$BACKEND_DIR" run_npm ci; then
         ROLLBACK_RESULT="previous commits restored, but backend npm ci failed"
         SERVICE_RESULT="stopped; previous backend dependencies could not be restored"
         return 1
     fi
-    if ! (cd -- "$FRONTEND_DIR" && run_npm ci); then
+    if ! run_project_command frontend "$FRONTEND_DIR" run_npm ci; then
         ROLLBACK_RESULT="previous commits restored, but frontend npm ci failed"
         SERVICE_RESULT="stopped; previous frontend dependencies could not be restored"
         return 1
     fi
-    if ! (cd -- "$FRONTEND_DIR" && run_npm run build) || [[ ! -s "$FRONTEND_DIR/dist/index.html" ]]; then
+    if ! run_project_command frontend "$FRONTEND_DIR" run_npm run build || [[ ! -s "$FRONTEND_DIR/dist/index.html" ]]; then
         ROLLBACK_RESULT="previous commits restored, but the previous frontend build failed"
         BUILD_RESULT="rollback build failed"
         SERVICE_RESULT="stopped; previous frontend build could not be restored"
@@ -753,11 +804,13 @@ attempt_recovery() {
     fi
 
     if ! sudo systemctl start "$SERVICE_NAME"; then
+        capture_service_diagnostics
         ROLLBACK_RESULT="previous source/build restored, but the old service failed to start"
         SERVICE_RESULT="failed to start after rollback"
         return 1
     fi
     if ! wait_for_health; then
+        capture_service_diagnostics
         ROLLBACK_RESULT="previous source/build restored, but the old service health check failed"
         SERVICE_RESULT="started after rollback; unhealthy"
         HEALTH_RESULT="failed after rollback"
@@ -780,10 +833,12 @@ attempt_recovery() {
 [[ -n "${HOME:-}" && -d "$HOME" ]] || fail "The installation user's home directory could not be identified."
 [[ "$INSTALL_DIR_INPUT" == /* ]] || fail "INSTALL_DIR must be an absolute path."
 
-for required_command in sudo realpath git systemctl findmnt pg_isready psql pg_dump pg_restore sha256sum curl stat install chmod mktemp date awk grep find tr paste sort id uname sleep basename dirname cat; do
+for required_command in sudo realpath git systemctl findmnt pg_isready psql pg_dump pg_restore sha256sum curl stat install chmod mktemp date awk grep find tr paste sort id uname sleep basename dirname cat tee; do
     command -v "$required_command" >/dev/null 2>&1 || fail "Required command '$required_command' is unavailable."
 done
 command -v env >/dev/null 2>&1 || fail "Required command 'env' is unavailable."
+
+setup_run_logging update
 
 INSTALL_LINK_CHECK="$INSTALL_DIR_INPUT"
 while [[ "$INSTALL_LINK_CHECK" != / && "$INSTALL_LINK_CHECK" == */ ]]; do
@@ -1065,21 +1120,21 @@ FRONTEND_RESULT="$FRONTEND_COMMIT_BEFORE -> $FRONTEND_COMMIT_TARGET"
 
 MIGRATION_DIR="$BACKEND_DIR/database/migrations"
 log "Installing backend dependencies from package-lock.json..."
-if ! (cd -- "$BACKEND_DIR" && run_npm ci); then
+if ! run_project_command backend "$BACKEND_DIR" run_npm ci; then
     BACKEND_NPM_RESULT="failed"
     fail "Backend npm ci failed."
 fi
 BACKEND_NPM_RESULT="completed"
 
 log "Installing frontend dependencies from package-lock.json..."
-if ! (cd -- "$FRONTEND_DIR" && run_npm ci); then
+if ! run_project_command frontend "$FRONTEND_DIR" run_npm ci; then
     FRONTEND_NPM_RESULT="failed"
     fail "Frontend npm ci failed."
 fi
 FRONTEND_NPM_RESULT="completed"
 
 log "Building the frontend..."
-if ! (cd -- "$FRONTEND_DIR" && run_npm run build); then
+if ! run_project_command frontend "$FRONTEND_DIR" run_npm run build; then
     BUILD_RESULT="failed"
     fail "Frontend production build failed."
 fi
@@ -1101,9 +1156,13 @@ FRONTEND_POST_BUILD_STATUS="$(git -C "$FRONTEND_DIR" status --porcelain --untrac
 log "Starting and checking Node Vault..."
 if ! sudo systemctl start "$SERVICE_NAME"; then
     SERVICE_RESULT="failed to start updated service"
+    capture_service_diagnostics
     fail "The updated Node Vault service did not start."
 fi
-SERVICE_ACTIVE_AFTER="$(sudo systemctl is-active "$SERVICE_NAME")" || fail "Could not read updated service state."
+if ! SERVICE_ACTIVE_AFTER="$(sudo systemctl is-active "$SERVICE_NAME")"; then
+    capture_service_diagnostics
+    fail "Could not read updated service state."
+fi
 [[ "$SERVICE_ACTIVE_AFTER" == active ]] || fail "The updated Node Vault service is not active."
 SERVICE_RESULT="active"
 
@@ -1113,7 +1172,8 @@ if ! db_psql -qAt -c 'SELECT 1;' >/dev/null; then
 fi
 DATABASE_CONNECTIVITY_RESULT="verified after update"
 if ! wait_for_health; then
-    HEALTH_RESULT="failed; inspect 'sudo journalctl -u node-vault.service'"
+    HEALTH_RESULT="failed; systemd status and journal saved in the run log"
+    capture_service_diagnostics
     fail "Node Vault did not pass its HTTPS health check after the update."
 fi
 HEALTH_RESULT="passed at https://localhost:$APP_PORT/test"
