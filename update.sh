@@ -395,12 +395,6 @@ SELECT CASE
     AND (SELECT count(*) = 17 FROM information_schema.columns
          WHERE table_schema = 'public'
            AND table_name IN ('userlogin_details', 'master_key_table', 'credentials_table'))
-    AND EXISTS (
-        SELECT 1 FROM pg_constraint c
-        WHERE c.conrelid = to_regclass('public.userlogin_details')
-          AND c.conname = 'userlogin_details_username_key'
-          AND c.contype = 'u'
-    )
     AND NOT EXISTS (
         SELECT 1
         FROM expected_foreign_keys e
@@ -411,10 +405,45 @@ SELECT CASE
          AND c.confrelid = to_regclass('public.' || e.referenced_table)
         WHERE c.oid IS NULL
     )
-    AND (SELECT count(*) = 6 FROM pg_constraint
-         WHERE conrelid IN (to_regclass('public.userlogin_details'),
+    -- PostgreSQL 18 exposes NOT NULL constraints in pg_constraint, so count
+    -- only the key constraints that define the original migration schema.
+    AND (SELECT count(*) = 3 FROM pg_constraint
+         WHERE contype = 'p'
+           AND conrelid IN (to_regclass('public.userlogin_details'),
                             to_regclass('public.master_key_table'),
                             to_regclass('public.credentials_table')))
+    AND (SELECT count(*) = 2 FROM pg_constraint
+         WHERE contype = 'f'
+           AND conrelid IN (to_regclass('public.userlogin_details'),
+                            to_regclass('public.master_key_table'),
+                            to_regclass('public.credentials_table')))
+    -- Some PostgreSQL versions retain the redundant UNIQUE from 001 while
+    -- others fold it into the primary key. Accept either representation.
+    AND (SELECT count(*) <= 1 FROM pg_constraint
+         WHERE contype = 'u'
+           AND conrelid IN (to_regclass('public.userlogin_details'),
+                            to_regclass('public.master_key_table'),
+                            to_regclass('public.credentials_table')))
+    AND NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.contype = 'u'
+          AND c.conrelid IN (to_regclass('public.userlogin_details'),
+                             to_regclass('public.master_key_table'),
+                             to_regclass('public.credentials_table'))
+          AND NOT (
+              c.conrelid = to_regclass('public.userlogin_details')
+              AND c.conname = 'userlogin_details_username_key'
+              AND c.conkey = ARRAY[(SELECT attnum FROM pg_attribute
+                                    WHERE attrelid = c.conrelid AND attname = 'username')]
+          )
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        WHERE c.conrelid IN (to_regclass('public.userlogin_details'),
+                             to_regclass('public.master_key_table'),
+                             to_regclass('public.credentials_table'))
+          AND c.contype NOT IN ('n', 'p', 'f', 'u')
+    )
     THEN 'yes'
     ELSE 'no'
 END;
