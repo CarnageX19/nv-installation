@@ -203,12 +203,13 @@ if [[ -f "$BACKEND_DIR/package.json" && -f "$FRONTEND_DIR/package.json" && -f "$
 fi
 
 SERVICE_FILE="/etc/systemd/system/node-vault.service"
+SYSTEM_ENV_FILE="/etc/node-vault/backend.env"
 SERVICE_MATCH=false
 if [[ -f "$SERVICE_FILE" && ! -L "$SERVICE_FILE" ]] &&
     grep -Fqx 'Description=Node Vault Password Manager' "$SERVICE_FILE"; then
     SERVICE_WORKING_DIR="$(awk -F= '$1 == "WorkingDirectory" { print substr($0, index($0, "=") + 1); exit }' "$SERVICE_FILE")"
-    SERVICE_ENV_FILE="$(awk -F= '$1 == "EnvironmentFile" { print substr($0, index($0, "=") + 1); exit }' "$SERVICE_FILE")"
-    [[ "$SERVICE_WORKING_DIR" == "$BACKEND_DIR" && "$SERVICE_ENV_FILE" == "$BACKEND_ENV" ]] && SERVICE_MATCH=true
+    SERVICE_ENV_CONFIG_PATH="$(awk -F= '$1 == "EnvironmentFile" { print substr($0, index($0, "=") + 1); exit }' "$SERVICE_FILE")"
+    [[ "$SERVICE_WORKING_DIR" == "$BACKEND_DIR" && ( "$SERVICE_ENV_CONFIG_PATH" == "$BACKEND_ENV" || "$SERVICE_ENV_CONFIG_PATH" == "$SYSTEM_ENV_FILE" ) ]] && SERVICE_MATCH=true
 fi
 
 if [[ "$BACKEND_MATCH" != true || "$FRONTEND_MATCH" != true ]] && [[ "$APP_MARKER" != true && "$SERVICE_MATCH" != true ]]; then

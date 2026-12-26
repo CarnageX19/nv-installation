@@ -5,6 +5,8 @@ set -Eeuo pipefail
 SERVICE_NAME="node-vault.service"
 SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
 WANTS_LINK="/etc/systemd/system/multi-user.target.wants/$SERVICE_NAME"
+SYSTEM_ENV_DIR="/etc/node-vault"
+SYSTEM_ENV_FILE="$SYSTEM_ENV_DIR/backend.env"
 
 PURGE_DATA=false
 ASSUME_YES=false
@@ -22,6 +24,9 @@ BACKUP_DIR=""
 SERVICE_WAS_ACTIVE=false
 SERVICE_STOPPED_FOR_BACKUP=false
 SERVICE_REMOVAL_STARTED=false
+SERVICE_ENV_FILE_CONFIG=""
+SYSTEM_ENV_FILE_MANAGED=false
+SYSTEM_ENV_RESULT="not present"
 UNINSTALL_FAILED=false
 FAILURE_NOTES=()
 
@@ -56,6 +61,7 @@ print_summary() {
     printf '==========================================\n'
     printf 'Service stopped/removed: %s\n' "$SERVICE_RESULT"
     printf 'Automatic startup:       %s\n' "$AUTOSTART_RESULT"
+    printf 'System service env file: %s\n' "$SYSTEM_ENV_RESULT"
     printf 'Application files:       %s\n' "$APP_RESULT"
     printf 'PostgreSQL database:     %s\n' "$DATABASE_RESULT"
     printf 'PostgreSQL role:         %s\n' "$ROLE_RESULT"
@@ -310,7 +316,7 @@ service_matches_install_dir() {
 
     work_dir="$(strip_systemd_outer_quotes "$(read_unit_value WorkingDirectory)")"
     env_file="$(strip_systemd_outer_quotes "$(read_unit_value EnvironmentFile)")"
-    [[ "$work_dir" == "$BACKEND_DIR" && "$env_file" == "$BACKEND_ENV" ]]
+    [[ "$work_dir" == "$BACKEND_DIR" && ( "$env_file" == "$BACKEND_ENV" || "$env_file" == "$SYSTEM_ENV_FILE" ) ]]
 }
 
 SERVICE_FILE_PRESENT=false
@@ -324,6 +330,21 @@ if [[ -e "$SERVICE_FILE" || -L "$SERVICE_FILE" ]]; then
     command -v systemctl >/dev/null 2>&1 || fail "systemctl is unavailable, so the existing Node Vault service cannot be managed safely."
     service_matches_install_dir || fail "The systemd unit does not identify this INSTALL_DIR as Node Vault. Refusing to remove it."
     SERVICE_MATCHES_INSTALL=true
+    SERVICE_ENV_FILE_CONFIG="$(strip_systemd_outer_quotes "$(read_unit_value EnvironmentFile)")"
+    if [[ "$SERVICE_ENV_FILE_CONFIG" == "$SYSTEM_ENV_FILE" ]]; then
+        [[ ! -L "$SYSTEM_ENV_FILE" ]] || fail "$SYSTEM_ENV_FILE is a symlink. Refusing to back up or remove it."
+        if [[ -e "$SYSTEM_ENV_FILE" ]]; then
+            [[ -f "$SYSTEM_ENV_FILE" ]] || fail "$SYSTEM_ENV_FILE is not a regular file. Refusing to remove it."
+            SYSTEM_ENV_OWNER="$(sudo stat -c '%u' -- "$SYSTEM_ENV_FILE")" || fail "Could not inspect ownership of $SYSTEM_ENV_FILE."
+            [[ "$SYSTEM_ENV_OWNER" == 0 ]] || fail "$SYSTEM_ENV_FILE is not root-owned. Refusing to remove it."
+            SYSTEM_ENV_FILE_MANAGED=true
+            SYSTEM_ENV_RESULT="present; will be backed up and removed"
+        else
+            SYSTEM_ENV_RESULT="referenced by service but absent"
+        fi
+    else
+        SYSTEM_ENV_RESULT="legacy EnvironmentFile inside the application directory"
+    fi
     SERVICE_EXEC_START="$(strip_systemd_outer_quotes "$(read_unit_value ExecStart)")"
     if [[ "$SERVICE_EXEC_START" == *"$INSTALL_DIR_CANON/"* ]]; then
         fail "The Node Vault service executable is inside INSTALL_DIR. Refusing to remove a Node.js runtime with the application."
@@ -581,6 +602,22 @@ backup_service_file() {
     chmod 0600 -- "$destination" || fail "Could not secure the systemd backup file."
 }
 
+backup_system_environment_file() {
+    local destination="$BACKUP_DIR/systemd/backend.env"
+    local destination_dir="$(dirname -- "$destination")"
+
+    [[ "$SYSTEM_ENV_FILE_MANAGED" == true ]] || return 0
+    [[ -f "$SYSTEM_ENV_FILE" && ! -L "$SYSTEM_ENV_FILE" ]] ||
+        fail "The systemd environment file changed before backup."
+    mkdir -p -- "$destination_dir" || fail "Could not create the systemd environment backup directory."
+    chmod 0700 -- "$destination_dir" || fail "Could not secure the systemd environment backup directory."
+    sudo install -o "$EUID" -g "$(id -g)" -m 0600 -- "$SYSTEM_ENV_FILE" "$destination" ||
+        fail "Could not back up the protected systemd environment file."
+    [[ -s "$destination" && ! -L "$destination" ]] ||
+        fail "Backup verification failed for the systemd environment file."
+    chmod 0600 -- "$destination" || fail "Could not secure the systemd environment backup."
+}
+
 stop_service_for_backup() {
     local current_state=""
 
@@ -634,6 +671,7 @@ backup_file "$FRONTEND_DIR/keys/localhost+2-key.pem" frontend/keys/localhost+2-k
 backup_file "$INSTALL_DIR_CANON/certificates/rootCA.pem" certificates/rootCA.pem
 if [[ "$SERVICE_FILE_PRESENT" == true ]]; then
     backup_service_file
+    backup_system_environment_file
 fi
 
 cat > "$BACKUP_DIR/manifest.txt" <<EOF
@@ -643,6 +681,7 @@ Installation directory: $INSTALL_DIR_CANON
 Mode: $([[ "$PURGE_DATA" == true ]] && printf 'complete purge requested' || printf 'normal uninstall; database and role preserved')
 Database: ${DB_NAME:-not identified}
 Database dump: $([[ "$DATABASE_EXISTS" == true ]] && printf 'database.dump (verified)' || printf 'not created because database was absent')
+Systemd environment backup: $([[ "$SYSTEM_ENV_FILE_MANAGED" == true ]] && printf 'systemd/backend.env (verified)' || printf 'not present or not used by this unit')
 EOF
 chmod 0600 -- "$BACKUP_DIR/manifest.txt" || fail "Could not secure the backup manifest."
 BACKUP_RESULT="complete and verified"
@@ -689,6 +728,16 @@ remove_service() {
     fi
 
     sudo systemctl daemon-reload || fail "systemd could not reload after removing the Node Vault unit."
+
+    if [[ "$SYSTEM_ENV_FILE_MANAGED" == true ]]; then
+        [[ ! -L "$SYSTEM_ENV_FILE" ]] || fail "$SYSTEM_ENV_FILE became a symlink during uninstall."
+        if [[ -e "$SYSTEM_ENV_FILE" ]]; then
+            sudo rm -f -- "$SYSTEM_ENV_FILE" || fail "Could not remove the verified Node Vault systemd environment file."
+        fi
+        [[ ! -e "$SYSTEM_ENV_FILE" && ! -L "$SYSTEM_ENV_FILE" ]] ||
+            fail "The Node Vault systemd environment file remains after removal."
+        SYSTEM_ENV_RESULT="removed after verified backup"
+    fi
 
     # daemon-reload unloads the deleted unit. reset-failed can return an error
     # for that now-unknown unit, so verify removal directly below instead.

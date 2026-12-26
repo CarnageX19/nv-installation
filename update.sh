@@ -8,6 +8,7 @@ RUN_STARTED_AT=""
 
 SERVICE_NAME="node-vault.service"
 SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
+SYSTEM_ENV_FILE="/etc/node-vault/backend.env"
 POSTGRES_SERVICE="postgresql.service"
 INITIAL_MIGRATION="001_initial_schema.sql"
 INITIAL_MIGRATION_SHA256=""
@@ -715,6 +716,19 @@ backup_file() {
     chmod 0600 -- "$destination" || fail "Could not secure backup file $relative_path."
 }
 
+backup_system_environment_file() {
+    local destination="$BACKUP_DIR/systemd/backend.env"
+
+    [[ "$UNIT_ENV_FILE" == "$SYSTEM_ENV_FILE" ]] || return 0
+    sudo test -f "$SYSTEM_ENV_FILE" && ! sudo test -L "$SYSTEM_ENV_FILE" ||
+        fail "The systemd environment file is missing or symlinked."
+    install -d -m 0700 -- "$BACKUP_DIR/systemd" || fail "Could not create the systemd backup directory."
+    sudo install -o "$EUID" -g "$(id -g)" -m 0600 -- "$SYSTEM_ENV_FILE" "$destination" ||
+        fail "Could not back up the systemd environment file."
+    [[ -s "$destination" && ! -L "$destination" ]] || fail "Systemd environment backup verification failed."
+    chmod 0600 -- "$destination" || fail "Could not secure the systemd environment backup."
+}
+
 wait_for_health() {
     local attempt=0
     local health_url="https://localhost:$APP_PORT/test"
@@ -947,8 +961,28 @@ UNIT_WORK_DIR="$(strip_systemd_quotes "$(read_unit_value WorkingDirectory)")"
 UNIT_ENV_FILE="$(strip_systemd_quotes "$(read_unit_value EnvironmentFile)")"
 UNIT_EXEC_START="$(strip_systemd_quotes "$(read_unit_value ExecStart)")"
 UNIT_USER="$(strip_systemd_quotes "$(read_unit_value User)")"
-[[ "$UNIT_WORK_DIR" == "$BACKEND_DIR" && "$UNIT_ENV_FILE" == "$BACKEND_ENV" ]] ||
-    fail "The systemd unit does not point to this installation's backend and environment file."
+[[ "$UNIT_WORK_DIR" == "$BACKEND_DIR" ]] ||
+    fail "The systemd unit does not point to this installation's backend directory."
+case "$UNIT_ENV_FILE" in
+    "$BACKEND_ENV")
+        ;;
+    "$SYSTEM_ENV_FILE")
+        sudo -v || fail "Administrator authentication failed while inspecting the protected service environment file."
+        sudo test -f "$SYSTEM_ENV_FILE" && ! sudo test -L "$SYSTEM_ENV_FILE" ||
+            fail "The protected systemd environment file is missing or symlinked."
+        SYSTEM_ENV_OWNER="$(sudo stat -c '%u' -- "$SYSTEM_ENV_FILE")" || fail "Could not inspect systemd environment file ownership."
+        SYSTEM_ENV_MODE="$(sudo stat -c '%a' -- "$SYSTEM_ENV_FILE")" || fail "Could not inspect systemd environment file permissions."
+        [[ "$SYSTEM_ENV_OWNER" == 0 && "$SYSTEM_ENV_MODE" == 600 ]] ||
+            fail "The protected systemd environment file must be root-owned with mode 600."
+        BACKEND_ENV_SHA256="$(sha256sum -- "$BACKEND_ENV" | awk '{print $1}')" || fail "Could not checksum backend/.env."
+        SYSTEM_ENV_SHA256="$(sudo sha256sum -- "$SYSTEM_ENV_FILE" | awk '{print $1}')" || fail "Could not checksum the protected systemd environment file."
+        [[ "$BACKEND_ENV_SHA256" == "$SYSTEM_ENV_SHA256" ]] ||
+            fail "The protected systemd environment copy differs from backend/.env. Reconcile them manually before updating."
+        ;;
+    *)
+        fail "The systemd unit points to an unexpected environment file."
+        ;;
+esac
 [[ "$UNIT_USER" == "$(id -un)" ]] || fail "The systemd service runs as a different user; refusing to update this installation."
 IFS=' ' read -r NODE_BIN SERVER_ENTRY _ <<< "$UNIT_EXEC_START"
 [[ "$NODE_BIN" == /* && "$SERVER_ENTRY" == server.js ]] || fail "The systemd ExecStart is not the installer's expected absolute Node server.js command."
@@ -1072,6 +1106,7 @@ backup_file "$BACKEND_KEY" backend/keys/localhost+2-key.pem
 backup_file "$FRONTEND_CERT" frontend/keys/localhost+2.pem
 backup_file "$FRONTEND_KEY" frontend/keys/localhost+2-key.pem
 backup_file "$ROOT_CA_COPY" certificates/rootCA.pem
+backup_system_environment_file
 
 install -d -m 0700 -- "$BACKUP_DIR/systemd" || fail "Could not create the systemd backup directory."
 install -m 0600 -- "$SERVICE_FILE" "$BACKUP_DIR/systemd/node-vault.service" || fail "Could not back up the Node Vault systemd service."

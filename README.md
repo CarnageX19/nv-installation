@@ -65,6 +65,7 @@ Each package-manager adapter provides the same three functions: install system d
 - It supports x86-64 and ARM64 for the downloaded mkcert binary.
 - On Arch-based systems it runs a full `pacman -Syu` upgrade while installing dependencies, avoiding a partial package upgrade.
 - The PostgreSQL role password and JWT secrets are generated from 32 random bytes each and stored in the backend environment file. The generated environment files have mode `600`.
+- The systemd unit reads a root-owned, mode `600` copy at `/etc/node-vault/backend.env`. Keeping this copy outside the user's home lets Fedora's SELinux system manager read the environment file while the application-owned `backend/.env` remains in the repository for local tools. The uninstaller backs up and removes the system copy with the verified Node Vault unit.
 - The backend `FRONTEND_URL` is set to the detected LAN IPv4 address on port 8000. The frontend `VITE_BACKEND_URL` remains blank for the later deployment step.
 - The installer builds the frontend, generates local TLS certificates, configures and starts the backend service, and checks its HTTPS endpoint. VM validation across the listed distro targets is still required.
 
