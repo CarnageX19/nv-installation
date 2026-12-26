@@ -441,8 +441,12 @@ command -v systemctl >/dev/null 2>&1 ||
 
 SERVICE_NAME="node-vault.service"
 SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
+SERVICE_NODE_BIN="/usr/local/bin/node-vault-node"
 if sudo test -e "$SERVICE_FILE" || sudo test -L "$SERVICE_FILE"; then
     fail "$SERVICE_FILE already exists. Inspect or remove the previous service before installing again."
+fi
+if sudo test -e "$SERVICE_NODE_BIN" || sudo test -L "$SERVICE_NODE_BIN"; then
+    fail "$SERVICE_NODE_BIN already exists. Inspect it before installing so the installer does not replace an unrelated executable."
 fi
 
 SERVICE_USER="$(id -un)"
@@ -488,11 +492,12 @@ WorkingDirectory=$BACKEND_DIR
 
 Environment="NODE_ENV=production"
 Environment="HOME=$HOME"
+Environment="NODE_VAULT_NVM_BIN=$NODE_BIN_DIR"
 Environment="PATH=$NODE_BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 EnvironmentFile=$SERVICE_ENV_FILE
 
-ExecStart=$NODE_BIN server.js
+ExecStart=$SERVICE_NODE_BIN server.js
 
 Restart=on-failure
 RestartSec=5
@@ -510,11 +515,13 @@ WantedBy=multi-user.target
 EOF
 
 sudo chmod 0644 "$SERVICE_FILE"
+sudo install -o root -g root -m 0755 -- "$NODE_BIN" "$SERVICE_NODE_BIN" ||
+    fail "Could not install the Node.js runtime executable in the system binary directory."
 sudo install -o root -g root -m 0600 -- "$BACKEND_DIR/.env" "$SERVICE_ENV_FILE" ||
     fail "Could not install the protected systemd environment file."
 if command -v restorecon >/dev/null 2>&1; then
-    sudo restorecon -F -- "$SYSTEM_CONFIG_DIR" "$SERVICE_ENV_FILE" ||
-        fail "Could not apply the default SELinux context to the systemd environment file."
+    sudo restorecon -F -- "$SYSTEM_CONFIG_DIR" "$SERVICE_ENV_FILE" "$SERVICE_NODE_BIN" ||
+        fail "Could not apply default SELinux contexts to the service configuration and Node.js runtime."
 fi
 
 log "Reloading systemd configuration..."
@@ -534,8 +541,13 @@ log "Verifying Node Vault service..."
 sudo systemctl is-enabled "$SERVICE_NAME" ||
     fail "Node Vault service is not enabled."
 
-sudo systemctl is-active "$SERVICE_NAME" ||
-    fail "Node Vault service is not active."
+if ! sudo systemctl is-active --quiet "$SERVICE_NAME"; then
+    sudo systemctl --no-pager --full status "$SERVICE_NAME" || true
+    sudo journalctl -u "$SERVICE_NAME" --since "$RUN_STARTED_AT" -n 100 --no-pager || true
+    log_selinux_denials
+    fail "Node Vault service did not remain active after startup."
+fi
+sudo systemctl is-active "$SERVICE_NAME"
 
 log "Checking Node Vault HTTPS endpoint..."
 

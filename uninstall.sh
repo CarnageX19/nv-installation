@@ -7,6 +7,7 @@ SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
 WANTS_LINK="/etc/systemd/system/multi-user.target.wants/$SERVICE_NAME"
 SYSTEM_ENV_DIR="/etc/node-vault"
 SYSTEM_ENV_FILE="$SYSTEM_ENV_DIR/backend.env"
+SERVICE_NODE_BIN="/usr/local/bin/node-vault-node"
 
 PURGE_DATA=false
 ASSUME_YES=false
@@ -27,6 +28,8 @@ SERVICE_REMOVAL_STARTED=false
 SERVICE_ENV_FILE_CONFIG=""
 SYSTEM_ENV_FILE_MANAGED=false
 SYSTEM_ENV_RESULT="not present"
+SERVICE_NODE_RUNTIME_MANAGED=false
+SERVICE_NODE_RUNTIME_RESULT="not present or not used by this unit"
 UNINSTALL_FAILED=false
 FAILURE_NOTES=()
 
@@ -62,6 +65,7 @@ print_summary() {
     printf 'Service stopped/removed: %s\n' "$SERVICE_RESULT"
     printf 'Automatic startup:       %s\n' "$AUTOSTART_RESULT"
     printf 'System service env file: %s\n' "$SYSTEM_ENV_RESULT"
+    printf 'Dedicated service Node:  %s\n' "$SERVICE_NODE_RUNTIME_RESULT"
     printf 'Application files:       %s\n' "$APP_RESULT"
     printf 'PostgreSQL database:     %s\n' "$DATABASE_RESULT"
     printf 'PostgreSQL role:         %s\n' "$ROLE_RESULT"
@@ -351,6 +355,19 @@ if [[ -e "$SERVICE_FILE" || -L "$SERVICE_FILE" ]]; then
     fi
     SERVICE_EXEC_PROGRAM="${SERVICE_EXEC_START%%[[:space:]]*}"
     SERVICE_EXEC_PROGRAM="${SERVICE_EXEC_PROGRAM#-}"
+    if [[ "$SERVICE_EXEC_PROGRAM" == "$SERVICE_NODE_BIN" ]]; then
+        if [[ -L "$SERVICE_NODE_BIN" ]]; then
+            fail "$SERVICE_NODE_BIN is a symlink. Refusing to remove an indirectly referenced executable."
+        elif [[ -e "$SERVICE_NODE_BIN" ]]; then
+            [[ -f "$SERVICE_NODE_BIN" ]] || fail "$SERVICE_NODE_BIN is not a regular file."
+            SERVICE_NODE_OWNER="$(sudo stat -c '%u' -- "$SERVICE_NODE_BIN")" || fail "Could not inspect the dedicated Node.js runtime owner."
+            [[ "$SERVICE_NODE_OWNER" == 0 ]] || fail "$SERVICE_NODE_BIN is not root-owned. Refusing to remove it."
+            SERVICE_NODE_RUNTIME_MANAGED=true
+            SERVICE_NODE_RUNTIME_RESULT="present; will remove after service removal"
+        else
+            SERVICE_NODE_RUNTIME_RESULT="referenced by service but absent"
+        fi
+    fi
     if [[ "$SERVICE_EXEC_PROGRAM" == /* ]]; then
         SERVICE_EXEC_CANON="$(realpath -m -- "$SERVICE_EXEC_PROGRAM")" || fail "Could not validate the Node Vault service executable path."
         if [[ "$SERVICE_EXEC_CANON" == "$INSTALL_DIR_CANON" || "$SERVICE_EXEC_CANON" == "$INSTALL_DIR_CANON/"* ]]; then
@@ -682,6 +699,7 @@ Mode: $([[ "$PURGE_DATA" == true ]] && printf 'complete purge requested' || prin
 Database: ${DB_NAME:-not identified}
 Database dump: $([[ "$DATABASE_EXISTS" == true ]] && printf 'database.dump (verified)' || printf 'not created because database was absent')
 Systemd environment backup: $([[ "$SYSTEM_ENV_FILE_MANAGED" == true ]] && printf 'systemd/backend.env (verified)' || printf 'not present or not used by this unit')
+Dedicated Node runtime: $([[ "$SERVICE_NODE_RUNTIME_MANAGED" == true ]] && printf 'verified at /usr/local/bin/node-vault-node' || printf 'not managed by this unit')
 EOF
 chmod 0600 -- "$BACKUP_DIR/manifest.txt" || fail "Could not secure the backup manifest."
 BACKUP_RESULT="complete and verified"
@@ -737,6 +755,14 @@ remove_service() {
         [[ ! -e "$SYSTEM_ENV_FILE" && ! -L "$SYSTEM_ENV_FILE" ]] ||
             fail "The Node Vault systemd environment file remains after removal."
         SYSTEM_ENV_RESULT="removed after verified backup"
+    fi
+
+    if [[ "$SERVICE_NODE_RUNTIME_MANAGED" == true ]]; then
+        [[ ! -L "$SERVICE_NODE_BIN" ]] || fail "$SERVICE_NODE_BIN became a symlink during uninstall."
+        sudo rm -f -- "$SERVICE_NODE_BIN" || fail "Could not remove the verified Node Vault service runtime."
+        [[ ! -e "$SERVICE_NODE_BIN" && ! -L "$SERVICE_NODE_BIN" ]] ||
+            fail "The dedicated Node Vault service runtime remains after removal."
+        SERVICE_NODE_RUNTIME_RESULT="removed; shared nvm installation was preserved"
     fi
 
     # daemon-reload unloads the deleted unit. reset-failed can return an error
