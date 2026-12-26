@@ -17,10 +17,22 @@ initialize_postgresql() {
     local hba_file="$data_dir/pg_hba.conf"
     local ident_rule='^[[:space:]]*host[[:space:]]+all[[:space:]]+all[[:space:]]+127\.0\.0\.1/32[[:space:]]+ident([[:space:]]*(#.*)?)$'
 
-    # The distro package uses /var/lib/pgsql/data. Preserve an existing cluster.
-    if [[ ! -s "$data_dir/PG_VERSION" ]]; then
+    # PGDATA is normally postgres-owned with mode 0700, so inspect its marker
+    # through sudo. Never attempt initdb over a non-empty partial/unknown dir.
+    if sudo test -s "$data_dir/PG_VERSION"; then
+        log "Existing PostgreSQL cluster detected at $data_dir; preserving it."
+    else
+        if sudo test -d "$data_dir"; then
+            local existing_data_entry=""
+            existing_data_entry="$(sudo find "$data_dir" -mindepth 1 -maxdepth 1 -print -quit)" ||
+                fail "Could not inspect PostgreSQL data directory $data_dir."
+            [[ -z "$existing_data_entry" ]] ||
+                fail "PostgreSQL data directory $data_dir is non-empty but has no readable PG_VERSION marker. Refusing to run initdb over a partial or unknown cluster; inspect it before continuing."
+        fi
+
         command -v postgresql-setup >/dev/null 2>&1 ||
             fail "postgresql-setup was not installed; cannot initialize PostgreSQL."
+        log "Initializing a new PostgreSQL cluster at $data_dir..."
         sudo env PGSETUP_INITDB_OPTIONS='--auth-host=scram-sha-256' \
             postgresql-setup --initdb
     fi
