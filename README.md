@@ -72,6 +72,18 @@ The adapters encode the package names and standard PostgreSQL setup paths for th
 
 For resume or portfolio descriptions, state that this is a modular multi-distro installer and list the distributions you have actually tested. Avoid saying "supports all Linux distributions"; distro support depends on package names, service managers, PostgreSQL packaging, and architecture.
 
+## Update
+
+Run `bash update.sh` from a Linux installation. The updater requires the installer-managed systemd service, clean backend and frontend Git checkouts with `origin` upstreams, the existing environment and TLS files, and the Node.js executable configured in the service. It uses fast-forward-only Git updates and `npm ci` from each committed lockfile.
+
+Before changing the application, it creates a protected PostgreSQL dump and backs up the environment files, TLS certificate/key files, copied root CA certificate, and service unit under `~/node-vault-backups/update-*`. It does not regenerate credentials or certificates, alter PostgreSQL roles, or restore the database automatically.
+
+The initial installer has only `001_initial_schema.sql` and no migration history table. On the first update, the updater checks the known 001 checksum and verifies the existing three-table schema, then records 001 as the baseline without rerunning it. Future forward migrations must use contiguous, unique `NNN_name.sql` files (`002_...`, then `003_...`, and so on). The updater records each filename and checksum in `public.schema_migrations`, applies each new migration in a transaction, and refuses destructive SQL. If the database does not match the known baseline or its migration history is inconsistent, it stops for manual review.
+
+Keep new migrations compatible with the previous application release. If an update fails after a migration succeeds, the updater can restore the previous application source and build, but it deliberately leaves the database at its newer schema.
+
+If the new application fails its HTTPS health check, the updater attempts to restore the previous source commits and build without changing the database back. A repository that was advanced during the failed update may be left detached at its prior commit; the report shows the branch name and commit hashes for manual follow-up.
+
 ## Uninstall
 
 Run `bash uninstall.sh` for the normal uninstall. It backs up the database and installation-specific configuration, removes the Node Vault service and application directory, and preserves the PostgreSQL database and role. Keep the backup's `backend/.env`: it contains the preserved role password and JWT secrets needed to reconnect after reinstalling. To also remove the Node Vault database, run `bash uninstall.sh --purge-data`; the script backs up the database first and asks you to type its exact configured name. PostgreSQL roles with remaining dependencies are left intact.
