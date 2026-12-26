@@ -82,7 +82,7 @@ The initial installer has only `001_initial_schema.sql` and no migration history
 
 Keep new migrations compatible with the previous application release. If an update fails after a migration succeeds, the updater can restore the previous application source and build, but it deliberately leaves the database at its newer schema.
 
-If the new application fails its HTTPS health check, the updater attempts to restore the previous source commits and build without changing the database back. A repository that was advanced during the failed update may be left detached at its prior commit; the report shows the branch name and commit hashes for manual follow-up.
+If the new application fails its HTTPS health check, the updater attempts to restore the previous source commits and build without changing the database back. A repository that was advanced during the failed update may be left detached at its prior commit. On the next run, the updater reattaches it automatically only when the checkout is clean and exactly one matching local branch tracks `origin`; otherwise it stops for manual review.
 
 ## Uninstall
 

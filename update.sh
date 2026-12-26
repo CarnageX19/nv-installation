@@ -185,14 +185,42 @@ validate_repository() {
     local expected_ssh="$3"
     local expected_https="$4"
     local status=""
+    local detached_commit=""
+    local branch=""
+    local upstream=""
+    local branch_commit=""
+    local upstream_commit=""
+    local current_commit=""
+    local -a matching_branches=()
 
     [[ -d "$repository_dir" && ! -L "$repository_dir" ]] || fail "$label repository directory is missing or is a symlink."
     git -C "$repository_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || fail "$label is not a valid Git repository."
     repo_origin_is_expected "$repository_dir" "$expected_ssh" "$expected_https" ||
         fail "$label origin is not the expected Node Vault repository."
 
-    REPOSITORY_BRANCH="$(git -C "$repository_dir" symbolic-ref --quiet --short HEAD)" ||
-        fail "$label is on a detached HEAD. Switch to its normal branch before updating."
+    REPOSITORY_PREVIOUS_COMMIT=""
+    if ! REPOSITORY_BRANCH="$(git -C "$repository_dir" symbolic-ref --quiet --short HEAD)"; then
+        detached_commit="$(git -C "$repository_dir" rev-parse HEAD)" || fail "Could not read detached $label commit."
+        status="$(git -C "$repository_dir" status --porcelain --untracked-files=all)" || fail "Could not inspect detached $label Git status."
+        [[ -z "$status" ]] || fail "$label is detached and has local changes. Resolve them before updating."
+
+        while IFS=' ' read -r branch upstream; do
+            [[ -n "$branch" && "$upstream" == origin/* ]] || continue
+            branch_commit="$(git -C "$repository_dir" rev-parse "$branch" 2>/dev/null)" || continue
+            upstream_commit="$(git -C "$repository_dir" rev-parse "$upstream" 2>/dev/null)" || continue
+            [[ "$branch_commit" == "$detached_commit" || "$branch_commit" == "$upstream_commit" ]] || continue
+            git -C "$repository_dir" merge-base --is-ancestor "$detached_commit" "$branch_commit" || continue
+            matching_branches+=("$branch")
+        done < <(git -C "$repository_dir" for-each-ref --format='%(refname:short) %(upstream:short)' refs/heads)
+
+        ((${#matching_branches[@]} == 1)) ||
+            fail "$label is detached, and there is no single clean local branch tracking origin that can be safely restored. Attach it to the intended branch manually."
+        REPOSITORY_BRANCH="${matching_branches[0]}"
+        log "$label was left detached by a previous update attempt; restoring its clean checkout to branch '$REPOSITORY_BRANCH'."
+        git -c core.hooksPath=/dev/null -C "$repository_dir" switch --quiet "$REPOSITORY_BRANCH" ||
+            fail "Could not restore detached $label checkout to branch '$REPOSITORY_BRANCH'."
+        REPOSITORY_PREVIOUS_COMMIT="$detached_commit"
+    fi
     REPOSITORY_UPSTREAM="$(git -C "$repository_dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}')" ||
         fail "$label branch '$REPOSITORY_BRANCH' has no configured upstream."
     [[ "$REPOSITORY_UPSTREAM" == origin/* ]] || fail "$label upstream '$REPOSITORY_UPSTREAM' is not on origin."
@@ -202,7 +230,8 @@ validate_repository() {
     git -C "$repository_dir" cat-file -e 'HEAD:package-lock.json' 2>/dev/null ||
         fail "$label package-lock.json is not committed. Refusing to run npm ci."
 
-    REPOSITORY_COMMIT="$(git -C "$repository_dir" rev-parse HEAD)" || fail "Could not read $label's current commit."
+    current_commit="$(git -C "$repository_dir" rev-parse HEAD)" || fail "Could not read $label's current commit."
+    REPOSITORY_COMMIT="${REPOSITORY_PREVIOUS_COMMIT:-$current_commit}"
 }
 
 assert_install_files_untracked() {
