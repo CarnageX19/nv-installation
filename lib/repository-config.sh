@@ -2,10 +2,10 @@ load_repository_config() {
     local script_dir="$1"
     local config_file="$script_dir/repositories.conf"
 
-    BACKEND_REPO_URL="git@github.com:CarnageX19/password-manager-backend.git"
-    BACKEND_REPO_HTTPS="https://github.com/CarnageX19/password-manager-backend.git"
-    FRONTEND_REPO_URL="git@github.com:CarnageX19/password-manager-plus.git"
-    FRONTEND_REPO_HTTPS="https://github.com/CarnageX19/password-manager-plus.git"
+    BACKEND_REPO_URL='https://github.com/CarnageX19/password-manager-backend.git'
+    BACKEND_REPO_HTTPS='https://github.com/CarnageX19/password-manager-backend.git'
+    FRONTEND_REPO_URL='https://github.com/CarnageX19/password-manager-plus.git'
+    FRONTEND_REPO_HTTPS='https://github.com/CarnageX19/password-manager-plus.git'
 
     if [[ -e "$config_file" || -L "$config_file" ]]; then
         [[ -f "$config_file" && ! -L "$config_file" && -r "$config_file" ]] ||
