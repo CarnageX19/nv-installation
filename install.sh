@@ -82,6 +82,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 LIB_DIR="$SCRIPT_DIR/lib"
 
 source "$LIB_DIR/detection.sh"
+source "$LIB_DIR/repository-config.sh"
 
 if [[ "$EUID" -eq 0 ]]; then
     fail "Do not run this script as root. Run it as a normal user."
@@ -92,6 +93,8 @@ command -v sudo >/dev/null 2>&1 || fail "sudo is required."
 command -v tee >/dev/null 2>&1 || fail "tee is required to save the installer log."
 
 setup_run_logging install
+
+load_repository_config "$SCRIPT_DIR"
 
 detect_package_manager
 source "$LIB_DIR/package-managers/${PACKAGE_MANAGER}.sh"
@@ -116,8 +119,8 @@ DB_NAME="${DB_NAME:-nodevault}"
 DB_USER="${DB_USER:-nodevault_user}"
 DB_PORT="5432"
 
-BACKEND_REPO="${BACKEND_REPO:-git@github.com:CarnageX19/password-manager-backend.git}"
-FRONTEND_REPO="${FRONTEND_REPO:-git@github.com:CarnageX19/password-manager-plus.git}"
+BACKEND_REPO="${BACKEND_REPO:-$BACKEND_REPO_URL}"
+FRONTEND_REPO="${FRONTEND_REPO:-$FRONTEND_REPO_URL}"
 NVM_VERSION="${NVM_VERSION:-0.42.0}"
 NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 export NVM_DIR

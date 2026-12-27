@@ -1,0 +1,7 @@
+# Copy this file to repositories.conf and replace the URLs with the repositories
+# used for the installation. This file is sourced by Bash; keep it to assignments.
+
+BACKEND_REPO_URL='git@github.com:CarnageX19/password-manager-backend.git'
+BACKEND_REPO_HTTPS='https://github.com/CarnageX19/password-manager-backend.git'
+FRONTEND_REPO_URL='git@github.com:CarnageX19/password-manager-plus.git'
+FRONTEND_REPO_HTTPS='https://github.com/CarnageX19/password-manager-plus.git'

@@ -24,20 +24,41 @@ The installer installs operating-system packages, starts PostgreSQL, installs mk
 
 Each installer and updater run saves the complete terminal output in a private log under `~/node-vault-logs/`. Backend command output is also saved to `backend.log`; frontend dependency and build output is saved to `frontend.log` in the run's `.components` directory. The scripts print both log locations on success and failure. The updater appends Node Vault's systemd status and journal output when its HTTPS check fails. The log directory and component-log directory are mode `700`, and log files are mode `600` because service logs can contain user-specific information.
 
-The installer uses these hardcoded SSH repository defaults:
+## Configure application repositories
+
+Both `install.sh` and `update.sh` read repository URLs from `repositories.conf` when that file exists. Create a local copy of the example:
+
+```bash
+cp repositories.conf.example repositories.conf
+```
+
+Edit `repositories.conf` and set the backend and frontend URLs for the repositories to deploy. For example, to use forks:
+
+```bash
+BACKEND_REPO_URL='git@github.com:your-account/password-manager-backend.git'
+BACKEND_REPO_HTTPS='https://github.com/your-account/password-manager-backend.git'
+FRONTEND_REPO_URL='git@github.com:your-account/password-manager-plus.git'
+FRONTEND_REPO_HTTPS='https://github.com/your-account/password-manager-plus.git'
+```
+
+This is a Bash configuration file, not a general-purpose dotenv file. The scripts source it, so keep it to quoted variable assignments and only use a file you trust.
+
+The first URL is used when cloning; the HTTPS URL is also accepted when the updater checks an existing repository's `origin`. Use the SSH URL for both settings if HTTPS cloning is not available. Git SSH authentication must be configured for the installing user when SSH URLs are used.
+
+`repositories.conf` is ignored by Git so local fork settings remain separate from the installer source. If it is absent, the following project defaults are used:
 
 - Backend: `git@github.com:CarnageX19/password-manager-backend.git`
 - Frontend: `git@github.com:CarnageX19/password-manager-plus.git`
 
-Git SSH authentication must already be configured for the installing user. When the repositories become public and the installer is intended for users without GitHub SSH keys, switch these defaults to their HTTPS clone URLs.
-
-Override them for a fork or another source:
+For a one-time install, the repository URLs can also be overridden with environment variables:
 
 ```bash
 BACKEND_REPO=https://github.com/you/backend.git \
 FRONTEND_REPO=https://github.com/you/frontend.git \
 bash install.sh
 ```
+
+Environment overrides apply to that command only. Use `repositories.conf` when the updater should keep using the same fork URLs later.
 
 Other optional settings are `INSTALL_DIR`, `DB_NAME`, `DB_USER`, `NVM_DIR`, and `NVM_VERSION`. Database names and users are restricted to safe PostgreSQL identifiers. The installer expects PostgreSQL to listen on its default port, `5432`. Existing `.env` or `.env.production` files cause the installer to stop instead of overwriting configuration. Existing Git checkouts are reused as-is; the installer does not fetch or pull updates.
 
@@ -49,8 +70,10 @@ If both application repositories have `.nvmrc` files, they must declare the same
 
 ```text
 install.sh
+repositories.conf.example
 lib/
   detection.sh
+  repository-config.sh
   package-managers/
     apt.sh
     dnf.sh
@@ -69,11 +92,9 @@ Each package-manager adapter provides the same three functions: install system d
 - The backend `FRONTEND_URL` is set to the detected LAN IPv4 address on port 8000. The frontend `VITE_BACKEND_URL` remains blank for the later deployment step.
 - The installer builds the frontend, generates local TLS certificates, configures and starts the backend service, and checks its HTTPS endpoint. VM validation across the listed distro targets is still required.
 
-## Before claiming distro support
+## Distribution support
 
-The adapters encode the package names and standard PostgreSQL setup paths for the listed targets, but this workspace has no Linux virtual machines. Test a clean install and a rerun on each distro/version in isolated VMs before describing them as verified. In particular, confirm package availability, PostgreSQL initialization/service behavior, Node.js install, migration success, and environment file permissions.
-
-For resume or portfolio descriptions, state that this is a modular multi-distro installer and list the distributions you have actually tested. Avoid saying "supports all Linux distributions"; distro support depends on package names, service managers, PostgreSQL packaging, and architecture.
+The listed distributions are initial support targets. Before treating a distribution/version as supported, verify a clean install and rerun in an isolated VM, including package availability, PostgreSQL initialization and service behavior, Node.js installation, migration success, and environment file permissions. Support depends on package names, service managers, PostgreSQL packaging, and CPU architecture.
 
 ## Update
 

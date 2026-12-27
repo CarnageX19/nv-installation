@@ -5,6 +5,7 @@ set -Eeuo pipefail
 RUN_LOG_FILE=""
 RUN_LOG_COMPONENT_DIR=""
 RUN_STARTED_AT=""
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 SERVICE_NAME="node-vault.service"
 SERVICE_FILE="/etc/systemd/system/$SERVICE_NAME"
@@ -160,6 +161,8 @@ fail() {
     print_report
     exit 1
 }
+
+source "$SCRIPT_DIR/lib/repository-config.sh"
 
 read_dotenv_value() {
     local file="$1"
@@ -854,6 +857,10 @@ done
 command -v env >/dev/null 2>&1 || fail "Required command 'env' is unavailable."
 
 setup_run_logging update
+
+load_repository_config "$SCRIPT_DIR"
+BACKEND_REPO_URL="${BACKEND_REPO:-$BACKEND_REPO_URL}"
+FRONTEND_REPO_URL="${FRONTEND_REPO:-$FRONTEND_REPO_URL}"
 
 INSTALL_LINK_CHECK="$INSTALL_DIR_INPUT"
 while [[ "$INSTALL_LINK_CHECK" != / && "$INSTALL_LINK_CHECK" == */ ]]; do
